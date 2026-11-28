@@ -20,6 +20,7 @@ import sys
 import time
 import unicodedata
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 from typing import Callable
 from urllib.parse import ParseResult, parse_qs, urlencode, urlparse, urlunparse
@@ -31,6 +32,38 @@ from yt_dlp.utils import DownloadCancelled, MaxDownloadsReached
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")  # terminál színkódok, amik a naplóban olvashatatlanok
 _BOT_CHECK = re.compile(r"confirm you.{1,3}re not a bot", re.I)
+_COOKIES_INVALID = re.compile(r"cookies are no longer valid", re.I)
+_ERR_ID = re.compile(r"^\[[^\]]+\]\s+([^\s:]+):\s*(.*)$", re.S)  # "[youtube] ID: üzenet"
+
+# Tartósan nem letölthető videók: nem érdemes minden futásnál újra próbálni. (minta, magyar ok)
+_UNAVAILABLE = [
+    (re.compile(r"members[- ]only|channel.s members|join this channel", re.I), "csak csatorna-tagoknak"),
+    (re.compile(r"premium|requires payment|purchase|\brent\b", re.I), "fizetős / prémium előfizetés kell"),
+    (re.compile(r"private video", re.I), "privát videó"),
+    (re.compile(r"not available in your country|blocked it in your country|"
+                r"has not made this video available in your country", re.I), "a te országodban nem érhető el"),
+    (re.compile(r"video unavailable|has been removed|no longer available|been deleted|"
+                r"account .{0,60}terminated|does not exist|copyright", re.I), "törölt vagy elérhetetlen videó"),
+]
+
+UNAVAILABLE_FILE = "elerhetetlen_azonositok.txt"
+AUTH_STREAK_LIMIT = 3  # ennyi egymás utáni hitelesítési hiba után megáll / újraindul
+MAX_RESTARTS = 2
+
+
+def classify_unavailable(text: str) -> str | None:
+    """Ha a hibaüzenet tartósan elérhetetlen videóról szól, a magyar okot adja vissza."""
+    if "try again" in text.lower():  # átmeneti hiba, nem jegyezzük fel
+        return None
+    for pattern, reason in _UNAVAILABLE:
+        if pattern.search(text):
+            return reason
+    return None
+
+
+class _RestartNeeded(DownloadCancelled):
+    """A sütik valószínűleg elévültek: az aktuális forrást friss sütikkel újra kell kezdeni."""
+
 
 BROWSERS = ("edge", "chrome", "firefox")
 
@@ -44,6 +77,11 @@ HINT_BOT_WITH_COOKIES = (
     "ℹ Bejelentkezett sütikkel is bot-ellenőrzést kapott. Lehet, hogy a sütik lejártak: jelentkezz be újra "
     "a YouTube-ra a böngészőben, és próbáld újra. Ha sokat töltöttél, a YouTube ideiglenesen korlátozhat: "
     "várj egy kicsit, és használd a „Legfeljebb” mezőt kisebb adagokhoz."
+)
+HINT_COOKIES_INVALID = (
+    "ℹ A YouTube érvénytelennek jelölte a sütiket: a böngésző a háttérben megújította őket (ez biztonsági "
+    "védelem). Tipp: zárd be a YouTube-lapokat a böngészőben, hogy ne forgassa tovább a sütiket; a letöltő "
+    "bejelentkezett böngészőnél friss sütikkel újraindul."
 )
 HINT_COOKIE_LOAD = (
     "ℹ A böngésző sütijeit nem sikerült kiolvasni. Zárd be teljesen a böngészőt (a háttérfolyamatait is), "
@@ -141,10 +179,11 @@ def _plan_facebook(p: ParseResult, path: str) -> Target:
     raise ValueError(f"{FB_LIST_HELP} (Link: {url})")
 
 
-def plan(text: str, kind: str = "shorts") -> list[Target]:
+def plan(text: str, kind: str = "shorts", playlists: bool = False) -> list[Target]:
     """Egy linkből letöltési célokat készít.
 
-    * csatorna főoldala / @név  -> a kiválasztott fül(ek): shorts, videos, vagy mindkettő
+    * csatorna főoldala / @név  -> a kiválasztott fül(ek): shorts, videos, vagy mindkettő;
+      playlists=True esetén a …/playlists fül is (a listák videóit egyenként tölti)
     * csatorna fül (/shorts, /videos, /streams…) vagy lejátszási lista -> úgy, ahogy van
     * egyetlen videó (watch?v=, youtu.be, /shorts/ID) -> úgy, ahogy van, perc-szűrő nélkül
     """
@@ -160,11 +199,13 @@ def plan(text: str, kind: str = "shorts") -> list[Target]:
 
     if yt and _CHANNEL_ROOT.fullmatch(path):
         tabs = {"shorts": ["shorts"], "videos": ["videos"], "both": ["shorts", "videos"]}[kind]
+        if playlists:
+            tabs = tabs + ["playlists"]
         return [
             Target(
                 urlunparse(p._replace(path=f"{path}/{t}", query="", fragment="")),
                 KIND_SHORTS if t == "shorts" else KIND_VIDEOS,
-                t == "videos",
+                t != "shorts",  # a hosszú videókra és a lejátszási listákra élnek a szűrők
             )
             for t in tabs
         ]
@@ -278,6 +319,8 @@ class Summary:
     skipped: int = 0  # már letöltött, vagy élő közvetítés
     too_short: int = 0
     filtered: int = 0  # a szószűrő miatt kihagyott
+    unavailable: int = 0  # most derült ki, hogy tartósan nem tölthető le (tagoknak szóló, privát…)
+    known_unavailable: int = 0  # korábbról ismert elérhetetlen, ezért kihagyott
     would_download: int = 0  # csak listázás módban: ennyit töltene le
     bytes: int = 0  # a futás alatt letöltött adatmennyiség
     avg_speed: float | None = None  # átlagsebesség (B/s), a videók közti szünetekkel együtt
@@ -289,10 +332,15 @@ class _Logger:
     """A yt-dlp üzeneteit a mi log-függvényünkbe vezeti, zajszűréssel."""
 
     def __init__(self, log: Callable[[str], None], summary: Summary, verbose: bool,
-                 using_cookies: bool = False):
+                 using_cookies: bool = False,
+                 on_unavailable: Callable[[str, str], None] | None = None,
+                 on_auth_problem: Callable[[], None] | None = None):
         self._log, self.summary, self.verbose = log, summary, verbose
         self.using_cookies = using_cookies
+        self.on_unavailable = on_unavailable  # (videó-azonosító, ok): tartósan nem letölthető videó
+        self.on_auth_problem = on_auth_problem  # bot-ellenőrzés vagy érvénytelen sütik
         self._bot_hint_shown = False
+        self._cookie_hint_shown = False
 
     def log(self, msg: str) -> None:
         self._log(_ANSI.sub("", msg))
@@ -307,6 +355,8 @@ class _Logger:
                 self.summary.too_short += 1
             elif "Kihagyva (szűrő" in msg:
                 self.summary.filtered += 1
+            elif "korábban elérhetetlen" in msg:
+                self.summary.known_unavailable += 1
             else:
                 self.summary.skipped += 1
             self.log("↷ " + msg.removeprefix("[download] "))
@@ -317,15 +367,38 @@ class _Logger:
         self.log(msg)
 
     def warning(self, msg: str) -> None:
+        msg = _ANSI.sub("", msg)
         self.log("⚠ " + msg)
+        if _COOKIES_INVALID.search(msg):
+            if not self._cookie_hint_shown:
+                self._cookie_hint_shown = True
+                self.log(HINT_COOKIES_INVALID)
+            if self.on_auth_problem:
+                self.on_auth_problem()
 
     def error(self, msg: str) -> None:
         msg = _ANSI.sub("", msg).removeprefix("ERROR: ")
+        m = _ERR_ID.match(msg)
+        reason = classify_unavailable(m.group(2)) if m else None
+        if m and reason:
+            # nem valódi hiba: a videó tartósan nem tölthető le. Feljegyezzük, hogy legközelebb ne próbálkozzunk.
+            vid = m.group(1)
+            self.summary.unavailable += 1
+            link = f" https://www.youtube.com/watch?v={vid}" if msg.startswith("[youtube]") else ""
+            self.log(f"⊘ Nem tölthető le ({reason}): {vid}{link} – a következő futásoknál kihagyom.")
+            if self.verbose:
+                self.log("   " + msg)
+            if self.on_unavailable:
+                self.on_unavailable(vid, reason)
+            return
         self.summary.errors += 1
         self.log("✖ " + msg)
-        if _BOT_CHECK.search(msg) and not self._bot_hint_shown:  # a tanácsot elég egyszer kiírni
-            self._bot_hint_shown = True
-            self.log(HINT_BOT_WITH_COOKIES if self.using_cookies else HINT_BOT_NO_COOKIES)
+        if _BOT_CHECK.search(msg):
+            if not self._bot_hint_shown:  # a tanácsot elég egyszer kiírni
+                self._bot_hint_shown = True
+                self.log(HINT_BOT_WITH_COOKIES if self.using_cookies else HINT_BOT_NO_COOKIES)
+            if self.on_auth_problem:
+                self.on_auth_problem()
 
 
 class Downloader:
@@ -351,6 +424,8 @@ class Downloader:
         cookies_file: str | None = None,
         template: str = DEFAULT_TEMPLATE,
         verbose: bool = False,
+        include_playlists: bool = False,
+        retry_unavailable: bool = False,
     ):
         if kind not in KINDS:
             raise ValueError(f"Ismeretlen típus: {kind}")
@@ -375,9 +450,17 @@ class Downloader:
         self.cookies_file = cookies_file
         self.template = template
         self.verbose = verbose
+        # a csatorna főoldalánál a …/playlists fület is végigjárja (a lista videóit egyenként tölti le)
+        self.include_playlists = include_playlists
+        # a korábban elérhetetlennek talált (tagoknak szóló, privát…) videókat is újra megpróbálja
+        self.retry_unavailable = retry_unavailable
+        self._unavail: dict[str, str] = {}  # videó-azonosító -> "ok\tdátum"
         self._cancelled = False
         self.stats = stats  # részletes haladás (sebesség, hátralévő idő, összmennyiség…) szótárként
         self._fatal = False  # a futás végleges leállítása (pl. nem olvashatók a böngésző sütijei)
+        self._bot_streak = 0  # egymás utáni hitelesítési hibák (bot-ellenőrzés, érvénytelen sütik)
+        self._stale = False  # a sütik elévültnek tűnnek: a forrást újra kell kezdeni
+        self._limit_left: int | None = None
         self._reset_stats()
         self._active_min = 0  # másodperc; az éppen futó célra érvényes szűrő
         self._apply_words = False  # az éppen futó célra élnek-e a szószűrők
@@ -409,7 +492,8 @@ class Downloader:
             "noprogress": True,
             "quiet": True,
             "no_warnings": False,
-            "logger": _Logger(self.log, summary, self.verbose, self._using_cookies()),
+            "logger": _Logger(self.log, summary, self.verbose, self._using_cookies(),
+                              on_unavailable=self._on_unavailable, on_auth_problem=self._on_auth_problem),
             "progress_hooks": [self._on_progress],
             "post_hooks": [lambda path: self._on_done(path, summary)],
             "match_filter": self._filter,
@@ -432,8 +516,9 @@ class Downloader:
             opts["external_downloader"] = {"http": "aria2c"}
         if self.dry_run:
             opts["simulate"] = True  # a szűrők lefutnak, de nem tölt le és nem ír archívumot
-        if self.limit:
-            opts["max_downloads"] = self.limit  # csak az ÚJ letöltéseket számolja
+        limit = self._limit_left if self._limit_left is not None else self.limit
+        if limit:
+            opts["max_downloads"] = limit  # csak az ÚJ letöltéseket számolja
         if self.use_archive:
             opts["download_archive"] = str(self.out_dir / "letoltott_azonositok.txt")
         if self.cookies_file:
@@ -447,7 +532,13 @@ class Downloader:
         """Megszakítás + szűrés. Szöveget ad vissza, ha ki kell hagyni a videót."""
         if self._cancelled:
             raise DownloadCancelled()
+        if self._stale:
+            raise _RestartNeeded()  # az aktuális yt-dlp példány megáll; a _run_target újraindítja
         title = info.get("title") or info.get("id") or "?"
+        vid = info.get("id")
+        if vid and not self.retry_unavailable and vid in self._unavail:
+            reason = self._unavail[vid].split("\t")[0]
+            return f"Kihagyva (korábban elérhetetlen: {reason}): {title}"
         if info.get("live_status") in ("is_live", "is_upcoming") or info.get("is_live"):
             return f"Kihagyva (élő/közelgő közvetítés): {title}"
         duration = info.get("duration")
@@ -505,6 +596,47 @@ class Downloader:
     def _using_cookies(self) -> bool:
         return bool(self.cookies_file or self.cookies_browser)
 
+    # -- tartósan elérhetetlen videók nyilvántartása ----------------------------
+    def _unavail_path(self) -> Path:
+        return self.out_dir / UNAVAILABLE_FILE
+
+    def _load_unavailable(self) -> None:
+        self._unavail = {}
+        try:
+            text = self._unavail_path().read_text(encoding="utf-8")
+        except OSError:
+            return
+        for line in text.splitlines():
+            if line.strip() and not line.startswith("#"):
+                vid, _, rest = line.partition("\t")
+                self._unavail[vid.strip()] = rest.strip()
+
+    def _on_unavailable(self, vid: str, reason: str) -> None:
+        if vid in self._unavail:
+            return
+        row = f"{reason}\t{date.today().isoformat()}"
+        self._unavail[vid] = row
+        try:
+            with open(self._unavail_path(), "a", encoding="utf-8") as f:
+                f.write(f"{vid}\t{row}\n")
+        except OSError as exc:
+            self.log(f"⚠ Nem sikerült feljegyezni az elérhetetlen videót: {exc}")
+
+    def _forget_unavailable(self, vid: str) -> None:
+        """Ha egy korábban elérhetetlennek jelölt videó most letölthető, kivesszük a listából."""
+        if self._unavail.pop(vid, None) is None:
+            return
+        try:
+            self._unavail_path().write_text(
+                "".join(f"{k}\t{v}\n" for k, v in self._unavail.items()), encoding="utf-8")
+        except OSError:
+            pass
+
+    def _on_auth_problem(self) -> None:
+        self._bot_streak += 1
+        if self._bot_streak >= AUTH_STREAK_LIMIT:
+            self._stale = True
+
     def _fast_active(self) -> bool:
         return self.multi_connection and find_aria2c() is not None
 
@@ -544,6 +676,9 @@ class Downloader:
         self._vid_id = vid
         self._vid_title = info.get("title") or vid
         self._count += 1
+        self._bot_streak = 0  # ez a videó sikeresen kinyerhető volt: véget ér a hitelesítési hibák sorozata
+        if vid in self._unavail:  # újrapróbálás módban: mostantól letölthető, kivesszük a listából
+            self._forget_unavailable(vid)
         self._vid_done = self._cur_bytes = 0
         self._vid_streams_done = 0
         self._vid_pct = 0.0
@@ -633,24 +768,65 @@ class Downloader:
             self.log("  ezeket nem tartalmazhatja: " + ", ".join(t for t, _ in self.exclude))
         if self.dry_run:
             self.log("  (csak listázás: nem tölt le semmit)")
-        errors_before = summary.errors
-        try:
-            with yt_dlp.YoutubeDL(self.build_options(summary, target)) as ydl:
-                try:
-                    ydl.download([target.url])
-                except MaxDownloadsReached:  # a DownloadCancelled alosztálya, ezért előbb kell
-                    self.log(f"Elértem a {self.limit} videós korlátot.")
-                except DownloadCancelled:
-                    summary.cancelled = True
-                    self.log("■ Megszakítva.")
-                except yt_dlp.utils.DownloadError as exc:
-                    if summary.errors == errors_before:  # különben a logger már megszámolta és kiírta
-                        summary.errors += 1
-                        self.log("✖ " + _ANSI.sub("", str(exc)).removeprefix("ERROR: "))
-        except CookieLoadError:
-            # a yt-dlp már kiírta az okot; minden további forrás ugyanígy elbukna, ezért megállunk
-            self._fatal = True
-            self.log(HINT_COOKIE_LOAD)
+        done_before = len(summary.downloaded)
+        restarts = 0
+        while True:
+            self._bot_streak, self._stale = 0, False
+            self._limit_left = None
+            if self.limit:  # újraindításkor csak a hátralévő darabszámot engedjük
+                self._limit_left = self.limit - (len(summary.downloaded) - done_before)
+                if self._limit_left <= 0:
+                    break
+            counts_before = (summary.errors, summary.unavailable)
+            try:
+                with yt_dlp.YoutubeDL(self.build_options(summary, target)) as ydl:
+                    try:
+                        ydl.download([target.url])
+                    except _RestartNeeded:  # a DownloadCancelled alosztálya, ezért előbb kell
+                        raise
+                    except MaxDownloadsReached:
+                        self.log(f"Elértem a {self.limit} videós korlátot.")
+                    except DownloadCancelled:
+                        summary.cancelled = True
+                        self.log("■ Megszakítva.")
+                    except yt_dlp.utils.DownloadError as exc:
+                        if (summary.errors, summary.unavailable) == counts_before:  # különben a logger már kiírta
+                            summary.errors += 1
+                            self.log("✖ " + _ANSI.sub("", str(exc)).removeprefix("ERROR: "))
+            except _RestartNeeded:
+                if self._handle_stale(restarts):
+                    restarts += 1
+                    continue
+                self._fatal = True
+            except CookieLoadError:
+                # a yt-dlp már kiírta az okot; minden további forrás ugyanígy elbukna, ezért megállunk
+                self._fatal = True
+                self.log(HINT_COOKIE_LOAD)
+            break
+
+    RESTART_PAUSE = 10  # másodperc az újraindítás előtt (a böngésző kiírhatja az új sütiket)
+
+    def _handle_stale(self, restarts: int) -> bool:
+        """Többször egymás után hitelesítési hiba. True = újrakezdjük friss sütikkel."""
+        if self._cancelled:
+            return False
+        if self.cookies_browser and not self.cookies_file and restarts < MAX_RESTARTS:
+            self.log(f"↻ Többször egymás után hitelesítési hiba: {self.RESTART_PAUSE} mp múlva újraindítom friss "
+                     f"sütikkel ({restarts + 1}/{MAX_RESTARTS}). A már letöltött és az elérhetetlen videók kimaradnak.")
+            for _ in range(int(self.RESTART_PAUSE * 2)):
+                if self._cancelled:
+                    return False
+                time.sleep(0.5)
+            return True
+        if self.cookies_file:
+            why = "A cookies.txt sütik érvénytelenek: exportálj újat (privát ablakból), vagy használd a böngészőt."
+        elif self.cookies_browser:
+            why = "Friss sütikkel sem megy: jelentkezz be újra a YouTube-ra a böngészőben, és várj egy kicsit."
+        else:
+            why = "Bejelentkezés nélkül a YouTube nem engedi tovább: használd a Bejelentkezés beállítást."
+        self.log("■ Leállok, hogy ne terheljem tovább a YouTube-ot, és ne rontsam a helyzetet. " + why +
+                 " Újraindítva a már letöltött videók kimaradnak, ott folytatja, ahol abbahagyta.")
+        return False
 
     def run(self, links: str | list[str]) -> Summary:
         """Egy vagy több link (szövegként elválasztva, vagy listaként) letöltése."""
@@ -660,6 +836,7 @@ class Downloader:
             raise ValueError("Nincs megadva link.")
         self._reset_stats()
         self.out_dir.mkdir(parents=True, exist_ok=True)
+        self._load_unavailable()
         if not find_ffmpeg():
             self.log("⚠ Nincs ffmpeg: a legjobb minőség (külön videó+hang) nem fűzhető össze, "
                      "ezért csak az egyben elérhető formátum tölthető le. Lásd a README-t.")
@@ -674,6 +851,12 @@ class Downloader:
                 self.log("⚠ Gyors módhoz aria2c kell, de nincs telepítve (Windows: winget install aria2.aria2, "
                          "utána új ablak). Addig a normál letöltővel megy.")
         self.log(f"Célmappa: {self.out_dir}")
+        if self._unavail:
+            if self.retry_unavailable:
+                self.log(f"Korábban elérhetetlennek jelölt videók: {len(self._unavail)} – most újra megpróbálja őket.")
+            else:
+                self.log(f"Korábban elérhetetlennek jelölt videók: {len(self._unavail)} – kihagyja őket "
+                         f"(újrapróbálás: „Elérhetetlenek újrapróbálása” / --retry-unavailable).")
         if self.cookies_file:
             self.log(f"Bejelentkezés: cookies.txt ({self.cookies_file}); lassabb tempóval dolgozik, "
                      "hogy kímélje a fiókot.")
@@ -688,7 +871,7 @@ class Downloader:
             if self._fatal:
                 break
             try:
-                targets = plan(item, self.kind)
+                targets = plan(item, self.kind, self.include_playlists)
             except ValueError as exc:
                 summary.errors += 1
                 self.log(f"✖ {exc}")
@@ -709,6 +892,8 @@ class Downloader:
             parts.append(f"{summary.too_short} túl rövid")
         if self.include or self.exclude:
             parts.append(f"{summary.filtered} a szűrő miatt kihagyva")
+        if summary.unavailable or summary.known_unavailable:
+            parts.append(f"{summary.unavailable} új + {summary.known_unavailable} korábbi elérhetetlen kihagyva")
         parts.append(f"{summary.errors} hiba")
         summary.bytes = self._finished_bytes
         summary.avg_speed = self._session_avg()
@@ -743,6 +928,10 @@ def build_parser(default_kind: str = "shorts") -> argparse.ArgumentParser:
                     help="a szavakat a leírásban, címkékben és kategóriában is keresse (lassabb: videónként külön lekérdezés)")
     ap.add_argument("--dry-run", action="store_true",
                     help="csak listázza, mit töltene le (és mit hagy ki), nem tölt le semmit")
+    ap.add_argument("--with-playlists", action="store_true",
+                    help="csatorna főoldalánál a lejátszási listákat (…/playlists) is végigjárja")
+    ap.add_argument("--retry-unavailable", action="store_true",
+                    help="a korábban elérhetetlennek jelölt (tagoknak szóló, privát…) videókat is újra megpróbálja")
     ap.add_argument("-N", "--concurrent-fragments", type=int, default=4, metavar="DB",
                     help="darabokból álló (HLS/DASH) videóknál ennyi darabot tölt egyszerre, 1-16 "
                          "(alapból: %(default)s); a YouTube sima formátumaira nem hat, ahhoz --aria2c kell")
@@ -773,6 +962,8 @@ def main(argv: list[str] | None = None, default_kind: str = "shorts") -> int:
         dry_run=args.dry_run,
         fragments=args.concurrent_fragments,
         multi_connection=args.aria2c,
+        include_playlists=args.with_playlists,
+        retry_unavailable=args.retry_unavailable,
         limit=args.limit,
         compat_codec=not args.any_codec,
         use_archive=not args.no_archive,

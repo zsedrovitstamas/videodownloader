@@ -105,6 +105,8 @@ python shorts_downloader.py link1 link2 link3 -o D:\Videok
 | `--no-archive` | ne jegyezze fel a letöltötteket |
 | `--cookies-from-browser BÖNGÉSZŐ` | `edge`, `chrome` vagy `firefox` bejelentkezését használja |
 | `--cookies FÁJL` | cookies.txt (Netscape formátum); elsőbbséget élvez |
+| `--with-playlists` | csatorna főoldalánál a lejátszási listákat (`…/playlists`) is végigjárja |
+| `--retry-unavailable` | a korábban elérhetetlennek jelölt videókat is újra megpróbálja |
 | `-v` | részletes napló |
 
 Újrafuttatáskor a már letöltött videókat kihagyja (`letoltott_azonositok.txt` a célmappában), így a csatornát később is frissítheted: csak az új videókat tölti le.
@@ -151,6 +153,33 @@ Videók egyszerre több szálon nem töltődnek: ez nem gyorsítana a kapcsolato
 * **Gyors módban (aria2c)** a külső letöltő nem ad élő adatot. Ilyenkor a sáv mozgó, és a százalék, a sebesség a videó végén frissül; a grafikon ilyenkor üres marad, és ezt ki is írja.
 * Az „átlag” a videók közti szüneteket is tartalmazza, ezért kisebb lehet, mint a „sebesség most”.
 
+## Lejátszási listák
+
+Egy csatorna lejátszási listáit kétféleképp töltheted:
+
+* **Közvetlen link**: add meg a `https://www.youtube.com/@Nev/playlists` linket (a csatorna „Lejátszási listák” füle), vagy egy konkrét lista linkjét (`…/playlist?list=…`). A program végigmegy minden listán, és a bennük lévő videókat egyenként letölti.
+* **Csatornához kapcsolva**: a böngészős oldalon a **A csatorna lejátszási listáit is bejárja** jelölőnégyzet (parancssorban `--with-playlists`) a csatorna főoldalához a `…/playlists` fület is hozzáadja.
+
+Jó tudni:
+* Ugyanaz a videó több listában is szerepelhet, de **csak egyszer töltődik le**: a már letöltöttek kimaradnak (`letoltott_azonositok.txt`).
+* A videók a szokásos helyre, a `Videók/` mappába kerülnek, nem listánként külön mappába.
+* A **perc- és szószűrők a listák videóira is érvényesek** (alapból legalább 5 perces). Ha egy lista rövidebb videókat tartalmaz, állítsd a percet 0-ra, különben kimaradnak.
+* A csak listában szereplő videók (amik nincsenek a csatorna „Videók” fülén) így is megvannak.
+* Helyi tesztben (listák listája, ismétlődő videókkal) minden egyedi videó pontosan egyszer töltődött le. **Valódi YouTube-csatornán nem próbáltam**, ezért az első alkalommal érdemes a **Csak listázás** módot (`--dry-run`) használni: kiírja, mit töltene le, anélkül, hogy bármit letöltene.
+
+## Elérhetetlen videók (tagoknak szóló, privát, prémium…)
+
+Ha egy videót nem lehet letölteni, mert csak csatorna-tagoknak szól, prémium előfizetés kell hozzá, privát, törölt vagy a te országodban nem érhető el, a program **nem hibaként** jelzi, hanem feljegyzi, és **a következő futásoknál kihagyja**, ahogy a már letöltötteket:
+
+```
+⊘ Nem tölthető le (csak csatorna-tagoknak): g7p8BJWAK14 https://www.youtube.com/watch?v=g7p8BJWAK14 – a következő futásoknál kihagyom.
+```
+
+* A lista a célmappában lévő `elerhetetlen_azonositok.txt` fájl (videó-azonosító, ok, dátum). Szerkesztheted vagy törölheted.
+* A kihagyás a listázás szintjén történik, a videó adatait sem kérdezi le újra, így kevesebb kérés megy a YouTube felé.
+* Ha később tag leszel, vagy más lett a bejelentkezésed, használd az **Elérhetetlen videók újrapróbálása** jelölőnégyzetet (`--retry-unavailable`): ilyenkor újra megpróbálja őket, és amelyik most már megy, kikerül a listából.
+* Átmeneti hibák (bot-ellenőrzés, hálózati hiba, „próbáld újra később”) **nem** kerülnek a listára, azokat a következő futás újra megpróbálja.
+
 ## Hibaelhárítás
 
 * **Alacsony felbontás / „Requested format is not available”**: nincs Deno/Node telepítve, vagy elavult a yt-dlp (indítsd újra a `start_web.bat`-ot).
@@ -159,6 +188,11 @@ Videók egyszerre több szálon nem töltődnek: ez nem gyorsítana a kapcsolato
   2. A böngészős oldalon nyisd ki a **Bejelentkezés** blokkot, és válaszd ki a böngészőt (parancssorban: `--cookies-from-browser firefox`). A Firefox sütijeit a program megbízhatóan ki tudja olvasni akkor is, ha a böngésző nyitva van.
   3. Ha az Edge/Chrome sütijeit nem sikerül kiolvasni (újabb Chromium-alapú böngészőknél előfordul; a napló ilyenkor külön tanácsot ad), exportáld a sütiket `cookies.txt`-be egy böngészőbővítménnyel (Netscape formátum), és add meg az útvonalát a blokkban (parancssorban: `--cookies`).
   
+  **„The provided YouTube account cookies are no longer valid”**: a böngésző a háttérben megújította (forgatta) a sütiket, ezért a letöltő által beolvasott példány érvénytelenné vált (hosszú futásnál jellemző, és utána jönnek a bot-ellenőrzések). Ezért:
+  * zárd be a YouTube-lapokat a böngészőben, hogy ne forgassa tovább a sütiket (ha cookies.txt-t használsz, azt privát ablakból exportáld, és utána zárd be az ablakot);
+  * ha **3 hitelesítési hiba jön egymás után**, a program bejelentkezett böngészőnél **magától újraindul friss sütikkel** (legfeljebb kétszer, 10 mp szünettel), és ott folytatja, ahol abbahagyta (a letöltött és az elérhetetlen videók kimaradnak);
+  * ha ez sem segít (vagy cookies.txt-t használsz, vagy nincs bejelentkezés), **megáll és útmutatást ír**, ahelyett, hogy tovább kopogtatna a YouTube-nál (ez csak ront a helyzeten). Később újraindítva ott folytatja, ahol abbahagyta.
+
   Bejelentkezve a program lassabb tempóra vált (5–10 mp szünet videók között), hogy ne terhelje a fiókodat. Sok letöltésnél a YouTube a fiókot is korlátozhatja, ezért kisebb adagokban dolgozz (**Legfeljebb** mező), és ha tehetsz, ne a fő fiókodat használd. Ha bejelentkezve is bot-ellenőrzést kapsz, jelentkezz be újra a böngészőben, majd várj egy kicsit.
 * **Sok videónál időnként hiba**: a program kíméletes tempóval (1–3 mp szünet) dolgozik, egy hibás videó nem állítja le a többit; a végén összesítést ír.
 * **Foglalt port**: `python web_app.py --port 9000`.

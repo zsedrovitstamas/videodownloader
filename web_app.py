@@ -96,6 +96,8 @@ class Job:
                 "dry_run": dl.dry_run,
                 "bytes": s.bytes,
                 "avg_speed": s.avg_speed,
+                "unavailable": s.unavailable,
+                "known_unavailable": s.known_unavailable,
                 "errors": s.errors,
                 "cancelled": s.cancelled,
             }
@@ -196,6 +198,8 @@ def parse_config(data: dict) -> tuple[list[str], dict]:
         "dry_run": bool(data.get("dryRun")),
         "fragments": fragments,
         "multi_connection": bool(data.get("fast")),
+        "include_playlists": bool(data.get("playlists")),
+        "retry_unavailable": bool(data.get("retryUnavailable")),
         "limit": limit,
         "compat_codec": bool(data.get("compat", True)),
         "cookies_browser": browser or None,

@@ -100,6 +100,9 @@
         <label><input type="radio" name="kind" value="shorts"><span>Csak Shortokat</span></label>
         <label><input type="radio" name="kind" value="videos"><span>Csak hosszú videókat</span></label>
       </div>
+      <div class="checks">
+        <label><input id="playlists" type="checkbox"> A csatorna lejátszási listáit is bejárja <span class="hint">(a csak listában szereplő videók miatt; ami már megvan, kimarad)</span></label>
+      </div>
     </fieldset>
 
     <div class="row">
@@ -191,6 +194,7 @@
 
     <div class="checks">
       <label><input id="compat" type="checkbox" checked> Kompatibilis kodek (H.264)</label>
+      <label><input id="retryUnavailable" type="checkbox"> Elérhetetlen videók újrapróbálása <span class="hint">(tagoknak szóló, privát… – alapból kihagyja őket)</span></label>
     </div>
 
     <div class="actions">
@@ -235,7 +239,7 @@
   const TOKEN = document.querySelector('meta[name=token]').content;
   const DEFAULT_DIR = document.querySelector('meta[name=default-dir]').content;
   const FIELDS = ['links', 'minMinutes', 'limit', 'outDir', 'include', 'exclude', 'fragments', 'cookiesFile', 'browser'];
-  const CHECKS = ['compat', 'searchMeta', 'dryRun', 'fast'];
+  const CHECKS = ['compat', 'searchMeta', 'dryRun', 'fast', 'playlists', 'retryUnavailable'];
 
   async function api(path, body) {
     const opt = body === undefined
@@ -264,6 +268,8 @@
     dryRun: $('dryRun').checked,
     fragments: $('fragments').value,
     fast: $('fast').checked,
+    playlists: $('playlists').checked,
+    retryUnavailable: $('retryUnavailable').checked,
   });
 
   // -- Facebook Reels linkek gyűjtése a bejelentkezett böngészőből --
@@ -367,7 +373,7 @@
       const r = document.querySelector('input[name=kind][value="' + f.kind + '"]');
       if (r) r.checked = true;
       $('compat').checked = f.compat !== false;
-      ['searchMeta', 'dryRun', 'fast'].forEach((k) => { $(k).checked = !!f[k]; });
+      ['searchMeta', 'dryRun', 'fast', 'playlists', 'retryUnavailable'].forEach((k) => { $(k).checked = !!f[k]; });
       if (!f.browser && f.edge) $('browser').value = 'edge';   // a korábbi „Edge” jelölőnégyzet átvétele
     } catch (e) { /* hibás mentett adat: marad az alap */ }
   }
@@ -516,7 +522,10 @@
       sum.textContent = (r.dry_run ? 'Csak listázás: ' + r.would_download + ' videót töltene le, '
                                    : r.downloaded + ' új videó, ')
         + r.skipped + ' már megvolt, ' + r.too_short + ' túl rövid, '
-        + r.filtered + ' a szűrő miatt kihagyva, ' + r.errors + ' hiba'
+        + r.filtered + ' a szűrő miatt kihagyva, '
+        + ((r.unavailable || r.known_unavailable)
+            ? (r.unavailable || 0) + ' új + ' + (r.known_unavailable || 0) + ' korábbi elérhetetlen kihagyva, ' : '')
+        + r.errors + ' hiba'
         + (r.bytes ? ' · összesen ' + fmtSize(r.bytes) + ', átlag ' + fmtSpeed(r.avg_speed) : '')
         + (r.cancelled ? ' (megszakítva)' : '');
       sum.hidden = false;
