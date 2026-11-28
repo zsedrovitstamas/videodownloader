@@ -58,7 +58,7 @@ Ha a könyvjelző nem működik (a Facebook védelme blokkolhatja), a blokkban l
 
 Jó tudni:
 * Ezt a segédet kamu „Facebook” oldalon próbáltam ki (végtelen görgetés, zajos linkek, szigorú Trusted Types és stílus-CSP mellett), **a valódi Facebookon nem**, mert innen nem érhető el. A Facebook oldalszerkezete változhat; ha a panel 0 linket talál, szólj.
-* Néhány Reels csak bejelentkezve tölthető le: ilyenkor jelöld be az **Edge bejelentkezés használata** opciót.
+* Néhány Reels csak bejelentkezve tölthető le: ilyenkor használd a **Bejelentkezés** blokkot (lásd a Hibaelhárításban).
 * A Facebook letöltések szűrői (perc, szavak) nem érvényesek: az egyenként megadott linkeket mindig letölti.
 * A `fb.watch` és a `/share/…` rövid linkeket a program az átirányítás követésével próbálja letölteni; ezt nem tudtam kipróbálni.
 
@@ -103,8 +103,8 @@ python shorts_downloader.py link1 link2 link3 -o D:\Videok
 | `-n DB` / `--limit DB` | forrásonként legfeljebb DB új videó |
 | `--any-codec` | VP9/AV1 is jöhet azonos felbontásnál |
 | `--no-archive` | ne jegyezze fel a letöltötteket |
-| `--cookies-from-browser edge` | az Edge bejelentkezését használja |
-| `--cookies FÁJL` | cookies.txt (Netscape formátum) |
+| `--cookies-from-browser BÖNGÉSZŐ` | `edge`, `chrome` vagy `firefox` bejelentkezését használja |
+| `--cookies FÁJL` | cookies.txt (Netscape formátum); elsőbbséget élvez |
 | `-v` | részletes napló |
 
 Újrafuttatáskor a már letöltött videókat kihagyja (`letoltott_azonositok.txt` a célmappában), így a csatornát később is frissítheted: csak az új videókat tölti le.
@@ -154,6 +154,11 @@ Videók egyszerre több szálon nem töltődnek: ez nem gyorsítana a kapcsolato
 ## Hibaelhárítás
 
 * **Alacsony felbontás / „Requested format is not available”**: nincs Deno/Node telepítve, vagy elavult a yt-dlp (indítsd újra a `start_web.bat`-ot).
-* **„Sign in to confirm you're not a bot”**: jelöld be az *Edge bejelentkezés használata* opciót (előbb zárd be az Edge-et, és legyél bejelentkezve YouTube-ra). Ha az Edge sütijeit nem tudja kiolvasni (újabb Chromium-alapú böngészőknél előfordul), exportáld a sütiket `cookies.txt`-be egy bővítménnyel, és add meg a `--cookies` kapcsolóval.
+* **„Sign in to confirm you're not a bot”**: a YouTube ilyenkor bejelentkezést kér (gyakran akkor, ha sok kérés jön egy IP-ről). A program a hiba után magától kiírja a teendőt. A megoldás a böngésződ bejelentkezésének használata:
+  1. Jelentkezz be a YouTube-ra abban a böngészőben, majd **zárd be teljesen** (a háttérfolyamatait is).
+  2. A böngészős oldalon nyisd ki a **Bejelentkezés** blokkot, és válaszd ki a böngészőt (parancssorban: `--cookies-from-browser firefox`). A Firefox sütijeit a program megbízhatóan ki tudja olvasni akkor is, ha a böngésző nyitva van.
+  3. Ha az Edge/Chrome sütijeit nem sikerül kiolvasni (újabb Chromium-alapú böngészőknél előfordul; a napló ilyenkor külön tanácsot ad), exportáld a sütiket `cookies.txt`-be egy böngészőbővítménnyel (Netscape formátum), és add meg az útvonalát a blokkban (parancssorban: `--cookies`).
+  
+  Bejelentkezve a program lassabb tempóra vált (5–10 mp szünet videók között), hogy ne terhelje a fiókodat. Sok letöltésnél a YouTube a fiókot is korlátozhatja, ezért kisebb adagokban dolgozz (**Legfeljebb** mező), és ha tehetsz, ne a fő fiókodat használd. Ha bejelentkezve is bot-ellenőrzést kapsz, jelentkezz be újra a böngészőben, majd várj egy kicsit.
 * **Sok videónál időnként hiba**: a program kíméletes tempóval (1–3 mp szünet) dolgozik, egy hibás videó nem állítja le a többit; a végén összesítést ír.
 * **Foglalt port**: `python web_app.py --port 9000`.

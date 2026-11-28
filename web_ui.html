@@ -28,7 +28,7 @@
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
   label, legend { font-weight: 600; display: block; margin-bottom: 6px; }
   .hint { color: var(--muted); font-size: .875rem; margin: 6px 0 0; font-weight: 400; }
-  textarea, input[type=text], input[type=number] {
+  textarea, input[type=text], input[type=number], select {
     width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px;
     background: var(--bg); color: var(--text); font: inherit; }
   textarea { min-height: 110px; resize: vertical; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .9rem; }
@@ -167,9 +167,30 @@
       <p class="hint">Az <code>aria2c</code>-t külön kell telepíteni (Windows: <code>winget install aria2.aria2</code>, utána indítsd újra a letöltőt). Ha nincs telepítve, a program szól, és a normál letöltővel megy tovább. Gyors módban a haladásjelző egy videón belül nem frissül.</p>
     </details>
 
+    <details class="filters" id="login">
+      <summary>Bejelentkezés (ha a YouTube bot-ellenőrzést kér)</summary>
+      <div class="row">
+        <div>
+          <label for="browser">Böngésző bejelentkezése</label>
+          <select id="browser">
+            <option value="">Nincs (nem jelentkezik be)</option>
+            <option value="edge">Edge</option>
+            <option value="chrome">Chrome</option>
+            <option value="firefox">Firefox</option>
+          </select>
+          <p class="hint">A böngésző sütijeit olvassa ki, így úgy tölt, mintha te lennél. Előbb zárd be teljesen a böngészőt (a háttérfolyamatait is); a Firefoxnál ez nem kell.</p>
+        </div>
+        <div>
+          <label for="cookiesFile">vagy cookies.txt útvonala</label>
+          <input id="cookiesFile" type="text" spellcheck="false" placeholder="C:\Users\Te\Downloads\cookies.txt">
+          <p class="hint">Ha megadod, ez élvez elsőbbséget. Ha az Edge/Chrome sütijeit nem sikerül kiolvasni, ez a biztos megoldás (a sütiket egy böngészőbővítménnyel exportálhatod, Netscape formátumban).</p>
+        </div>
+      </div>
+      <p class="hint">Bejelentkezve a program lassabb tempóra vált (5–10 mp szünet videók között), hogy ne terhelje a fiókodat. Sok letöltés esetén a YouTube a fiókot is korlátozhatja, ezért inkább kisebb adagokban (<b>Legfeljebb</b> mező) töltsd le.</p>
+    </details>
+
     <div class="checks">
       <label><input id="compat" type="checkbox" checked> Kompatibilis kodek (H.264)</label>
-      <label><input id="edge" type="checkbox"> Edge bejelentkezés használata</label>
     </div>
 
     <div class="actions">
@@ -213,8 +234,8 @@
   const $ = (id) => document.getElementById(id);
   const TOKEN = document.querySelector('meta[name=token]').content;
   const DEFAULT_DIR = document.querySelector('meta[name=default-dir]').content;
-  const FIELDS = ['links', 'minMinutes', 'limit', 'outDir', 'include', 'exclude', 'fragments'];
-  const CHECKS = ['compat', 'edge', 'searchMeta', 'dryRun', 'fast'];
+  const FIELDS = ['links', 'minMinutes', 'limit', 'outDir', 'include', 'exclude', 'fragments', 'cookiesFile', 'browser'];
+  const CHECKS = ['compat', 'searchMeta', 'dryRun', 'fast'];
 
   async function api(path, body) {
     const opt = body === undefined
@@ -237,7 +258,8 @@
     include: $('include').value,
     exclude: $('exclude').value,
     compat: $('compat').checked,
-    edge: $('edge').checked,
+    browser: $('browser').value,
+    cookiesFile: $('cookiesFile').value.trim(),
     searchMeta: $('searchMeta').checked,
     dryRun: $('dryRun').checked,
     fragments: $('fragments').value,
@@ -345,7 +367,8 @@
       const r = document.querySelector('input[name=kind][value="' + f.kind + '"]');
       if (r) r.checked = true;
       $('compat').checked = f.compat !== false;
-      ['edge', 'searchMeta', 'dryRun', 'fast'].forEach((k) => { $(k).checked = !!f[k]; });
+      ['searchMeta', 'dryRun', 'fast'].forEach((k) => { $(k).checked = !!f[k]; });
+      if (!f.browser && f.edge) $('browser').value = 'edge';   // a korábbi „Edge” jelölőnégyzet átvétele
     } catch (e) { /* hibás mentett adat: marad az alap */ }
   }
   function syncMin() {

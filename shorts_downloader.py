@@ -25,8 +25,30 @@ from typing import Callable
 from urllib.parse import ParseResult, parse_qs, urlencode, urlparse, urlunparse
 
 import yt_dlp
+from yt_dlp.cookies import CookieLoadError
 from yt_dlp.postprocessor.metadataparser import MetadataParserPP
 from yt_dlp.utils import DownloadCancelled, MaxDownloadsReached
+
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")  # terminál színkódok, amik a naplóban olvashatatlanok
+_BOT_CHECK = re.compile(r"confirm you.{1,3}re not a bot", re.I)
+
+BROWSERS = ("edge", "chrome", "firefox")
+
+HINT_BOT_NO_COOKIES = (
+    "ℹ A YouTube bot-ellenőrzést kér (bejelentkezés kell hozzá). Megoldás: válaszd ki a „Böngésző "
+    "bejelentkezése” listában azt a böngészőt, amelyben be vagy jelentkezve a YouTube-ra (előbb zárd be "
+    "teljesen), vagy add meg egy cookies.txt fájl útvonalát. Bejelentkezve a program lassabb tempóra vált, "
+    "hogy kevésbé terhelje a fiókodat."
+)
+HINT_BOT_WITH_COOKIES = (
+    "ℹ Bejelentkezett sütikkel is bot-ellenőrzést kapott. Lehet, hogy a sütik lejártak: jelentkezz be újra "
+    "a YouTube-ra a böngészőben, és próbáld újra. Ha sokat töltöttél, a YouTube ideiglenesen korlátozhat: "
+    "várj egy kicsit, és használd a „Legfeljebb” mezőt kisebb adagokhoz."
+)
+HINT_COOKIE_LOAD = (
+    "ℹ A böngésző sütijeit nem sikerült kiolvasni. Zárd be teljesen a böngészőt (a háttérfolyamatait is), "
+    "vagy válassz másik böngészőt (Firefoxnál nem kell bezárni), vagy add meg egy cookies.txt fájl útvonalát."
+)
 
 KIND_SHORTS = "Shorts"
 KIND_VIDEOS = "Videók"
@@ -266,10 +288,17 @@ class Summary:
 class _Logger:
     """A yt-dlp üzeneteit a mi log-függvényünkbe vezeti, zajszűréssel."""
 
-    def __init__(self, log: Callable[[str], None], summary: Summary, verbose: bool):
-        self.log, self.summary, self.verbose = log, summary, verbose
+    def __init__(self, log: Callable[[str], None], summary: Summary, verbose: bool,
+                 using_cookies: bool = False):
+        self._log, self.summary, self.verbose = log, summary, verbose
+        self.using_cookies = using_cookies
+        self._bot_hint_shown = False
+
+    def log(self, msg: str) -> None:
+        self._log(_ANSI.sub("", msg))
 
     def debug(self, msg: str) -> None:
+        msg = _ANSI.sub("", msg)
         if "has already been recorded in the archive" in msg or "has already been downloaded" in msg:
             self.summary.skipped += 1
             self.log("↷ Már letöltve, kihagyom.")
@@ -291,8 +320,12 @@ class _Logger:
         self.log("⚠ " + msg)
 
     def error(self, msg: str) -> None:
+        msg = _ANSI.sub("", msg).removeprefix("ERROR: ")
         self.summary.errors += 1
         self.log("✖ " + msg)
+        if _BOT_CHECK.search(msg) and not self._bot_hint_shown:  # a tanácsot elég egyszer kiírni
+            self._bot_hint_shown = True
+            self.log(HINT_BOT_WITH_COOKIES if self.using_cookies else HINT_BOT_NO_COOKIES)
 
 
 class Downloader:
@@ -344,6 +377,7 @@ class Downloader:
         self.verbose = verbose
         self._cancelled = False
         self.stats = stats  # részletes haladás (sebesség, hátralévő idő, összmennyiség…) szótárként
+        self._fatal = False  # a futás végleges leállítása (pl. nem olvashatók a böngésző sütijei)
         self._reset_stats()
         self._active_min = 0  # másodperc; az éppen futó célra érvényes szűrő
         self._apply_words = False  # az éppen futó célra élnek-e a szószűrők
@@ -367,12 +401,15 @@ class Downloader:
             "retries": 10,
             "fragment_retries": 10,
             "concurrent_fragment_downloads": self.fragments,
-            "sleep_interval": 1,  # kíméletes tempó, kisebb esély a kitiltásra
-            "max_sleep_interval": 3,
+            # kíméletes tempó, kisebb esély a kitiltásra; bejelentkezett sütikkel még lassabb, hogy a fiókot
+            # ne terhelje (a yt-dlp is ezt javasolja)
+            "sleep_interval": 5 if self._using_cookies() else 1,
+            "max_sleep_interval": 10 if self._using_cookies() else 3,
+            "sleep_interval_requests": 1 if self._using_cookies() else 0,
             "noprogress": True,
             "quiet": True,
             "no_warnings": False,
-            "logger": _Logger(self.log, summary, self.verbose),
+            "logger": _Logger(self.log, summary, self.verbose, self._using_cookies()),
             "progress_hooks": [self._on_progress],
             "post_hooks": [lambda path: self._on_done(path, summary)],
             "match_filter": self._filter,
@@ -464,6 +501,9 @@ class Downloader:
         self._finished_bytes = 0  # a futás alatt kész adatfolyamok összes bájtja
         self._t_first: float | None = None
         self._peak = 0.0
+
+    def _using_cookies(self) -> bool:
+        return bool(self.cookies_file or self.cookies_browser)
 
     def _fast_active(self) -> bool:
         return self.multi_connection and find_aria2c() is not None
@@ -594,18 +634,23 @@ class Downloader:
         if self.dry_run:
             self.log("  (csak listázás: nem tölt le semmit)")
         errors_before = summary.errors
-        with yt_dlp.YoutubeDL(self.build_options(summary, target)) as ydl:
-            try:
-                ydl.download([target.url])
-            except MaxDownloadsReached:  # a DownloadCancelled alosztálya, ezért előbb kell
-                self.log(f"Elértem a {self.limit} videós korlátot.")
-            except DownloadCancelled:
-                summary.cancelled = True
-                self.log("■ Megszakítva.")
-            except yt_dlp.utils.DownloadError as exc:
-                if summary.errors == errors_before:  # különben a logger már megszámolta és kiírta
-                    summary.errors += 1
-                    self.log(f"✖ {exc}")
+        try:
+            with yt_dlp.YoutubeDL(self.build_options(summary, target)) as ydl:
+                try:
+                    ydl.download([target.url])
+                except MaxDownloadsReached:  # a DownloadCancelled alosztálya, ezért előbb kell
+                    self.log(f"Elértem a {self.limit} videós korlátot.")
+                except DownloadCancelled:
+                    summary.cancelled = True
+                    self.log("■ Megszakítva.")
+                except yt_dlp.utils.DownloadError as exc:
+                    if summary.errors == errors_before:  # különben a logger már megszámolta és kiírta
+                        summary.errors += 1
+                        self.log("✖ " + _ANSI.sub("", str(exc)).removeprefix("ERROR: "))
+        except CookieLoadError:
+            # a yt-dlp már kiírta az okot; minden további forrás ugyanígy elbukna, ezért megállunk
+            self._fatal = True
+            self.log(HINT_COOKIE_LOAD)
 
     def run(self, links: str | list[str]) -> Summary:
         """Egy vagy több link (szövegként elválasztva, vagy listaként) letöltése."""
@@ -629,9 +674,18 @@ class Downloader:
                 self.log("⚠ Gyors módhoz aria2c kell, de nincs telepítve (Windows: winget install aria2.aria2, "
                          "utána új ablak). Addig a normál letöltővel megy.")
         self.log(f"Célmappa: {self.out_dir}")
+        if self.cookies_file:
+            self.log(f"Bejelentkezés: cookies.txt ({self.cookies_file}); lassabb tempóval dolgozik, "
+                     "hogy kímélje a fiókot.")
+        elif self.cookies_browser:
+            self.log(f"Bejelentkezés: a(z) {self.cookies_browser} böngésző sütijeivel; lassabb tempóval "
+                     "dolgozik, hogy kímélje a fiókot.")
+        self._fatal = False
         for item in items:
             if self._cancelled:
                 summary.cancelled = True
+                break
+            if self._fatal:
                 break
             try:
                 targets = plan(item, self.kind)
@@ -642,6 +696,8 @@ class Downloader:
             for target in targets:
                 if self._cancelled:
                     summary.cancelled = True
+                    break
+                if self._fatal:
                     break
                 self._run_target(target, summary)
         if self.dry_run:

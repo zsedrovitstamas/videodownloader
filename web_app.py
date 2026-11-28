@@ -23,7 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from shorts_downloader import KINDS, Downloader, default_output_dir, parse_links, plan
+from shorts_downloader import BROWSERS, KINDS, Downloader, default_output_dir, parse_links, plan
 
 HERE = Path(__file__).resolve().parent
 PAGE = HERE / "web_ui.html"
@@ -175,6 +175,16 @@ def parse_config(data: dict) -> tuple[list[str], dict]:
     if len(include) > MAX_TERMS_LEN or len(exclude) > MAX_TERMS_LEN:
         raise ValueError(f"A szólisták legfeljebb {MAX_TERMS_LEN} karakteresek lehetnek.")
 
+    browser = str(data.get("browser") or ("edge" if data.get("edge") else "")).strip().lower()
+    if browser and browser not in BROWSERS:
+        raise ValueError("Ismeretlen böngésző.")
+    cookies_file = str(data.get("cookiesFile") or "").strip().strip('"')  # a „Másolás útvonalként” idézőjelezi
+    if cookies_file:
+        cookies_path = Path(cookies_file).expanduser()
+        if not cookies_path.is_file():
+            raise ValueError(f"A cookies.txt nem található: {cookies_path}")
+        cookies_file = str(cookies_path)
+
     out_dir = str(data.get("outDir") or "").strip() or str(default_output_dir())
     return links, {
         "out_dir": out_dir,
@@ -188,7 +198,8 @@ def parse_config(data: dict) -> tuple[list[str], dict]:
         "multi_connection": bool(data.get("fast")),
         "limit": limit,
         "compat_codec": bool(data.get("compat", True)),
-        "cookies_browser": "edge" if data.get("edge") else None,
+        "cookies_browser": browser or None,
+        "cookies_file": cookies_file or None,
     }
 
 
