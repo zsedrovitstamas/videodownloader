@@ -1,0 +1,4 @@
+# [default] húzza be a YouTube-hoz szükséges yt-dlp-ejs-t is
+yt-dlp[default]
+# beépített ffmpeg, ha a gépen nincs telepítve
+imageio-ffmpeg
