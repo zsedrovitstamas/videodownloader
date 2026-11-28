@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""YouTube Shorts letöltő – egy csatorna (vagy egyetlen Short) összes videóját
-letölti a lehető legjobb felbontásban, rendezett fájlnevekkel.
+"""YouTube letöltő – egy csatorna Shortjait és/vagy hosszabb (pl. edzés) videóit tölti le
+a lehető legjobb felbontásban, rendezett fájlnevekkel.
 
 Használat (parancssor):
     python shorts_downloader.py https://www.youtube.com/@ChrissiGlow/shorts
-    python shorts_downloader.py @ChrissiGlow -o D:\\Shorts --limit 20
+    python shorts_downloader.py @ChrissiGlow --kind both --min-minutes 5
+    python shorts_downloader.py link1 link2 link3 -o D:\\Videok
 
-A grafikus felület a shorts_gui.py fájlban van, ugyanezt a motort használja.
+Csak a hosszú videókra: long_videos.py. Böngészős felület: web_app.py.
+A grafikus (tkinter) felület a shorts_gui.py fájlban van; mind ugyanezt a motort használja.
 """
 from __future__ import annotations
 
@@ -17,16 +19,20 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import ParseResult, parse_qs, urlencode, urlparse, urlunparse
 
 import yt_dlp
 from yt_dlp.postprocessor.metadataparser import MetadataParserPP
-from yt_dlp.utils import DownloadCancelled
+from yt_dlp.utils import DownloadCancelled, MaxDownloadsReached
 
-# Fájlnév: <csatorna>/<feltöltés dátuma> - <cím> [<videó-azonosító>].<kiterjesztés>
-# A cím max. 90 karakter; az azonosító garantálja, hogy két azonos című Short se írja felül egymást.
+KIND_SHORTS = "Shorts"
+KIND_VIDEOS = "Videók"
+KINDS = ("shorts", "videos", "both")
+
+# Fájlnév: <csatorna>/<Shorts|Videók>/<feltöltés dátuma> - <cím> [<azonosító>].<kiterjesztés>
+# A cím max. 90 karakter; az azonosító garantálja, hogy két azonos című videó se írja felül egymást.
 DEFAULT_TEMPLATE = (
-    "%(uploader|ismeretlen)s/"
+    "%(uploader|ismeretlen)s/{kind}/"
     "%(upload_date>%Y-%m-%d|0000-00-00)s - %(title).90s [%(id)s].%(ext)s"
 )
 
@@ -44,11 +50,31 @@ JS_RUNTIMES = ("deno", "node", "bun", "quickjs")
 
 
 def default_output_dir() -> Path:
-    return Path.home() / "Videos" / "YouTube Shorts"
+    return Path.home() / "Videos" / "YouTube letöltések"
 
 
-def normalize_url(text: str) -> str:
-    """Elfogadja a '@csatorna' alakot és a csatorna főoldalát is; ezekből a /shorts fület csinálja."""
+# -- linkek ------------------------------------------------------------------
+@dataclass(frozen=True)
+class Target:
+    url: str
+    folder: str  # KIND_SHORTS vagy KIND_VIDEOS (almappa a csatorna mappáján belül)
+    apply_min: bool  # él-e rá a "legalább X perc" szűrő
+
+
+_CHANNEL_ROOT = re.compile(r"/(@[^/]+|channel/[^/]+|c/[^/]+|user/[^/]+)")
+_SINGLE_VIDEO = re.compile(r"/(shorts|live|embed|v)/[^/]+")
+
+
+def parse_links(text: str) -> list[str]:
+    """Szóközzel, vesszővel vagy sortöréssel elválasztott linkek, duplikátumok nélkül."""
+    seen: dict[str, None] = {}
+    for tok in re.split(r"[\s,]+", text.strip()):
+        if tok:
+            seen.setdefault(tok)
+    return list(seen)
+
+
+def _parse(text: str) -> ParseResult:
     t = text.strip()
     if not t:
         raise ValueError("Nincs megadva link.")
@@ -57,14 +83,64 @@ def normalize_url(text: str) -> str:
     if not re.match(r"https?://", t, re.I):
         t = "https://" + t
     p = urlparse(t)
+    host = p.hostname or ""
+    if " " in t or not ("." in host or host == "localhost"):
+        raise ValueError(f"Hibás link: {text}")
+    return p
+
+
+def plan(text: str, kind: str = "shorts") -> list[Target]:
+    """Egy linkből letöltési célokat készít.
+
+    * csatorna főoldala / @név  -> a kiválasztott fül(ek): shorts, videos, vagy mindkettő
+    * csatorna fül (/shorts, /videos, /streams…) vagy lejátszási lista -> úgy, ahogy van
+    * egyetlen videó (watch?v=, youtu.be, /shorts/ID) -> úgy, ahogy van, perc-szűrő nélkül
+    """
+    if kind not in KINDS:
+        raise ValueError(f"Ismeretlen típus: {kind} (lehet: {', '.join(KINDS)})")
+    p = _parse(text)
+    host = p.netloc.lower()
     path = p.path.rstrip("/")
-    if p.netloc.lower().endswith("youtube.com") and re.fullmatch(
-        r"/(@[^/]+|channel/[^/]+|c/[^/]+|user/[^/]+)", path
-    ):
-        path += "/shorts"
-    return urlunparse(p._replace(path=path, fragment=""))
+    yt = host.endswith("youtube.com") or host == "youtu.be"
+
+    if yt and _CHANNEL_ROOT.fullmatch(path):
+        tabs = {"shorts": ["shorts"], "videos": ["videos"], "both": ["shorts", "videos"]}[kind]
+        return [
+            Target(
+                urlunparse(p._replace(path=f"{path}/{t}", query="", fragment="")),
+                KIND_SHORTS if t == "shorts" else KIND_VIDEOS,
+                t == "videos",
+            )
+            for t in tabs
+        ]
+
+    url = urlunparse(p._replace(path=path, fragment=""))
+    is_short = path.endswith("/shorts") or path.startswith("/shorts/")
+    single = (
+        not yt  # nem YouTube link: egyetlen videóként kezeljük
+        or host == "youtu.be"
+        or path == "/watch"
+        or bool(_SINGLE_VIDEO.fullmatch(path))
+    )
+    if is_short:
+        return [Target(url, KIND_SHORTS, False)]
+    if single and yt:
+        # Egy videó linkjében lévő lejátszási lista-paramétert (list=, index=…) eldobjuk, különben a
+        # yt-dlp az egész listát letöltené.
+        query = ""
+        if path == "/watch":
+            v = parse_qs(p.query).get("v", [""])[0]
+            query = urlencode({"v": v}) if v else p.query
+        url = urlunparse(p._replace(path=path, query=query, fragment=""))
+    return [Target(url, KIND_VIDEOS, not single)]
 
 
+def normalize_url(text: str) -> str:
+    """Visszafelé kompatibilis: az első cél linkje (alapból a csatorna /shorts fülje)."""
+    return plan(text, "shorts")[0].url
+
+
+# -- külső eszközök -----------------------------------------------------------
 def find_ffmpeg() -> str | None:
     """Rendszer ffmpeg, ennek hiányában az imageio-ffmpeg csomagban lévő."""
     found = shutil.which("ffmpeg")
@@ -83,10 +159,18 @@ def find_js_runtimes() -> dict[str, dict]:
     return {name: {} for name in JS_RUNTIMES if shutil.which(name)}
 
 
+def fmt_duration(seconds: float) -> str:
+    m, s = divmod(int(seconds), 60)
+    h, m = divmod(m, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+# -- motor --------------------------------------------------------------------
 @dataclass
 class Summary:
     downloaded: list[str] = field(default_factory=list)
-    skipped: int = 0
+    skipped: int = 0  # már letöltött, vagy élő közvetítés
+    too_short: int = 0
     errors: int = 0
     cancelled: bool = False
 
@@ -101,6 +185,12 @@ class _Logger:
         if "has already been recorded in the archive" in msg or "has already been downloaded" in msg:
             self.summary.skipped += 1
             self.log("↷ Már letöltve, kihagyom.")
+        elif "Kihagyva (" in msg:  # a saját szűrőnk üzenete
+            if "túl rövid" in msg:
+                self.summary.too_short += 1
+            else:
+                self.summary.skipped += 1
+            self.log("↷ " + msg.removeprefix("[download] "))
         elif self.verbose:
             self.log(msg)
 
@@ -115,13 +205,15 @@ class _Logger:
         self.log("✖ " + msg)
 
 
-class ShortsDownloader:
+class Downloader:
     def __init__(
         self,
         out_dir: Path | str,
         *,
         log: Callable[[str], None] = print,
         progress: Callable[[float, str], None] | None = None,
+        kind: str = "shorts",
+        min_minutes: float = 0,
         limit: int | None = None,
         compat_codec: bool = True,
         use_archive: bool = True,
@@ -130,9 +222,13 @@ class ShortsDownloader:
         template: str = DEFAULT_TEMPLATE,
         verbose: bool = False,
     ):
+        if kind not in KINDS:
+            raise ValueError(f"Ismeretlen típus: {kind}")
         self.out_dir = Path(out_dir).expanduser()
         self.log = log
         self.progress = progress or (lambda pct, text: None)
+        self.kind = kind
+        self.min_minutes = max(0.0, float(min_minutes or 0))
         self.limit = limit
         self.compat_codec = compat_codec
         self.use_archive = use_archive
@@ -142,18 +238,19 @@ class ShortsDownloader:
         self.verbose = verbose
         self._cancelled = False
         self._announced: set[str] = set()
+        self._active_min = 0  # másodperc; az éppen futó célra érvényes szűrő
 
     def cancel(self) -> None:
         self._cancelled = True
 
     # -- yt-dlp beállítások -------------------------------------------------
-    def build_options(self, summary: Summary) -> dict:
+    def build_options(self, summary: Summary, target: Target) -> dict:
         opts: dict = {
             "format": FORMAT,
             "format_sort": SORT_COMPAT if self.compat_codec else SORT_ANY,
             "merge_output_format": "mp4",
-            "outtmpl": str(self.out_dir / self.template),
-            "windowsfilenames": True,  # Windows-on tiltott karakterek cseréje, minden rendszeren
+            "outtmpl": str(self.out_dir / self.template.replace("{kind}", target.folder)),
+            "windowsfilenames": True,  # Windowson tiltott karakterek cseréje, minden rendszeren
             "restrictfilenames": False,  # ékezetek maradhatnak
             "trim_file_name": 200,
             "writethumbnail": False,
@@ -168,7 +265,7 @@ class ShortsDownloader:
             "logger": _Logger(self.log, summary, self.verbose),
             "progress_hooks": [self._on_progress],
             "post_hooks": [lambda path: self._on_done(path, summary)],
-            "match_filter": self._check_cancel,
+            "match_filter": self._filter,
             "postprocessors": [
                 {
                     "key": "MetadataParser",
@@ -184,7 +281,7 @@ class ShortsDownloader:
         if js:
             opts["js_runtimes"] = js
         if self.limit:
-            opts["playlistend"] = self.limit
+            opts["max_downloads"] = self.limit  # csak az ÚJ letöltéseket számolja
         if self.use_archive:
             opts["download_archive"] = str(self.out_dir / "letoltott_azonositok.txt")
         if self.cookies_file:
@@ -194,31 +291,39 @@ class ShortsDownloader:
         return opts
 
     # -- hookok ---------------------------------------------------------------
-    def _check_cancel(self, info, *, incomplete=False):
+    def _filter(self, info, *, incomplete=False):
+        """Megszakítás + szűrés. Szöveget ad vissza, ha ki kell hagyni a videót."""
         if self._cancelled:
             raise DownloadCancelled()
+        title = info.get("title") or info.get("id") or "?"
+        if info.get("live_status") in ("is_live", "is_upcoming") or info.get("is_live"):
+            return f"Kihagyva (élő/közelgő közvetítés): {title}"
+        duration = info.get("duration")
+        if self._active_min and duration is not None and duration < self._active_min:
+            return (f"Kihagyva (túl rövid: {fmt_duration(duration)}, "
+                    f"minimum {fmt_duration(self._active_min)}): {title}")
         return None
 
     def _on_progress(self, d: dict) -> None:
         if self._cancelled:
             raise DownloadCancelled()
         info = d.get("info_dict") or {}
-        idx, total = info.get("playlist_index"), info.get("n_entries")
-        if total and self.limit:
-            total = min(total, self.limit)
-        prefix = f"[{idx}/{total}] " if idx and total else ""
         title = info.get("title") or ""
+        key = info.get("id") or title
+        if key and key not in self._announced:
+            self._announced.add(key)
+            res = info.get("resolution") or ""
+            n = len(self._announced)
+            counter = f"[{n}/{self.limit}] " if self.limit else f"[{n}] "
+            self.log(f"⬇ {counter}{title}" + (f" ({res})" if res else ""))
+        n = len(self._announced)
+        prefix = (f"[{n}/{self.limit}] " if self.limit else f"[{n}] ") if n else ""
         if d["status"] == "downloading":
             done = d.get("downloaded_bytes") or 0
             size = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
             pct = 100 * done / size if size else 0
             speed = d.get("speed")
             speed_txt = f" – {speed / 1_048_576:.1f} MB/s" if speed else ""
-            key = info.get("id") or title
-            if key and key not in self._announced:
-                self._announced.add(key)
-                res = info.get("resolution") or ""
-                self.log(f"⬇ {prefix}{title}" + (f" ({res})" if res else ""))
             self.progress(pct, f"{prefix}{title[:60]} – {pct:.0f}%{speed_txt}")
         elif d["status"] == "finished":
             self.progress(100, f"{prefix}{title[:60]} – feldolgozás…")
@@ -232,50 +337,96 @@ class ShortsDownloader:
         self.log(f"✔ Mentve: {shown}")
 
     # -- futtatás -----------------------------------------------------------
-    def run(self, url: str) -> Summary:
-        url = normalize_url(url)
-        self.out_dir.mkdir(parents=True, exist_ok=True)
+    def _run_target(self, target: Target, summary: Summary) -> None:
+        self._active_min = int(self.min_minutes * 60) if target.apply_min else 0
+        self._announced = set()
+        extra = f", legalább {self.min_minutes:g} perces" if self._active_min else ""
+        self.log(f"▶ {target.folder}{extra}: {target.url}")
+        errors_before = summary.errors
+        with yt_dlp.YoutubeDL(self.build_options(summary, target)) as ydl:
+            try:
+                ydl.download([target.url])
+            except MaxDownloadsReached:  # a DownloadCancelled alosztálya, ezért előbb kell
+                self.log(f"Elértem a {self.limit} videós korlátot.")
+            except DownloadCancelled:
+                summary.cancelled = True
+                self.log("■ Megszakítva.")
+            except yt_dlp.utils.DownloadError as exc:
+                if summary.errors == errors_before:  # különben a logger már megszámolta és kiírta
+                    summary.errors += 1
+                    self.log(f"✖ {exc}")
+
+    def run(self, links: str | list[str]) -> Summary:
+        """Egy vagy több link (szövegként elválasztva, vagy listaként) letöltése."""
+        items = parse_links(links) if isinstance(links, str) else list(links)
         summary = Summary()
+        if not items:
+            raise ValueError("Nincs megadva link.")
+        self.out_dir.mkdir(parents=True, exist_ok=True)
         if not find_ffmpeg():
             self.log("⚠ Nincs ffmpeg: a legjobb minőség (külön videó+hang) nem fűzhető össze, "
                      "ezért csak az egyben elérhető formátum tölthető le. Lásd a README-t.")
         if not find_js_runtimes():
             self.log("⚠ Nincs Deno/Node.js telepítve: a YouTube a legjobb formátumokat enélkül "
                      "gyakran nem adja ki (alacsony felbontás). Lásd a README-t.")
-        self.log(f"Forrás: {url}")
         self.log(f"Célmappa: {self.out_dir}")
-        with yt_dlp.YoutubeDL(self.build_options(summary)) as ydl:
-            try:
-                ydl.download([url])
-            except DownloadCancelled:
+        for item in items:
+            if self._cancelled:
                 summary.cancelled = True
-                self.log("■ Megszakítva.")
-            except yt_dlp.utils.DownloadError as exc:
+                break
+            try:
+                targets = plan(item, self.kind)
+            except ValueError as exc:
                 summary.errors += 1
                 self.log(f"✖ {exc}")
-        self.log(
-            f"Kész: {len(summary.downloaded)} új videó, {summary.skipped} kihagyva, {summary.errors} hiba."
-        )
+                continue
+            for target in targets:
+                if self._cancelled:
+                    summary.cancelled = True
+                    break
+                self._run_target(target, summary)
+        parts = [f"{len(summary.downloaded)} új videó", f"{summary.skipped} már megvolt"]
+        if self.min_minutes:
+            parts.append(f"{summary.too_short} túl rövid")
+        parts.append(f"{summary.errors} hiba")
+        self.log("Kész: " + ", ".join(parts) + ".")
         return summary
 
 
-def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="YouTube Shorts letöltése legjobb felbontásban.")
-    ap.add_argument("url", help="csatorna Shorts-linkje (https://www.youtube.com/@Nev/shorts), @Nev, vagy egy Short linkje")
+ShortsDownloader = Downloader  # régi név (a shorts_gui.py használja)
+
+
+def build_parser(default_kind: str = "shorts") -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(description="YouTube Shorts és hosszú videók letöltése legjobb felbontásban.")
+    ap.add_argument("urls", nargs="+", metavar="LINK",
+                    help="csatorna (https://www.youtube.com/@Nev, @Nev, /shorts vagy /videos fül), "
+                         "lejátszási lista vagy egy videó linkje; több is megadható")
     ap.add_argument("-o", "--output", default=str(default_output_dir()), help="célmappa (alapból: %(default)s)")
-    ap.add_argument("-n", "--limit", type=int, help="legfeljebb ennyi (legfrissebb) videót tölt le")
+    ap.add_argument("--kind", choices=KINDS, default=default_kind,
+                    help="csatorna főoldalánál mit töltsön: shorts, videos (hosszú videók) vagy both "
+                         "(alapból: %(default)s)")
+    ap.add_argument("--min-minutes", type=float, default=5, metavar="PERC",
+                    help="a hosszú videóknál csak a legalább ennyi perceseket tölti le (alapból: %(default)s; "
+                         "a Shortokra nem vonatkozik)")
+    ap.add_argument("-n", "--limit", type=int, help="forrásonként legfeljebb ennyi ÚJ (legfrissebb) videó")
     ap.add_argument("--any-codec", action="store_true",
                     help="azonos felbontásnál ne részesítse előnyben a H.264-et (VP9/AV1 is jöhet)")
     ap.add_argument("--no-archive", action="store_true",
                     help="ne jegyezze fel a letöltötteket (újra letölt mindent)")
     ap.add_argument("--cookies-from-browser", metavar="BÖNGÉSZŐ", help="pl. edge, chrome, firefox")
     ap.add_argument("--cookies", metavar="FÁJL", help="cookies.txt (Netscape formátum)")
-    ap.add_argument("--template", default=DEFAULT_TEMPLATE, help="yt-dlp kimeneti sablon (a célmappán belül)")
+    ap.add_argument("--template", default=DEFAULT_TEMPLATE,
+                    help="yt-dlp kimeneti sablon a célmappán belül; a {kind} a Shorts/Videók almappa")
     ap.add_argument("-v", "--verbose", action="store_true", help="részletes yt-dlp napló")
-    args = ap.parse_args(argv)
+    return ap
 
-    dl = ShortsDownloader(
+
+def main(argv: list[str] | None = None, default_kind: str = "shorts") -> int:
+    args = build_parser(default_kind).parse_args(argv)
+    dl = Downloader(
         args.output,
+        kind=args.kind,
+        min_minutes=args.min_minutes,
         limit=args.limit,
         compat_codec=not args.any_codec,
         use_archive=not args.no_archive,
@@ -285,7 +436,7 @@ def main(argv: list[str] | None = None) -> int:
         verbose=args.verbose,
     )
     try:
-        summary = dl.run(args.url)
+        summary = dl.run(args.urls)
     except KeyboardInterrupt:
         print("\nMegszakítva.")
         return 130
