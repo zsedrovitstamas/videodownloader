@@ -16,6 +16,7 @@ import argparse
 import re
 import shutil
 import sys
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -58,7 +59,7 @@ def default_output_dir() -> Path:
 class Target:
     url: str
     folder: str  # KIND_SHORTS vagy KIND_VIDEOS (almappa a csatorna mappáján belül)
-    apply_min: bool  # él-e rá a "legalább X perc" szűrő
+    apply_filters: bool  # élnek-e rá a szűrők (min. hossz, szavak): csatorna-fülek, lejátszási listák
 
 
 _CHANNEL_ROOT = re.compile(r"/(@[^/]+|channel/[^/]+|c/[^/]+|user/[^/]+)")
@@ -165,12 +166,43 @@ def fmt_duration(seconds: float) -> str:
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
 
 
+# -- szószűrők ----------------------------------------------------------------
+def _norm(text: str) -> str:
+    """Kis-/nagybetű és ékezet nélküli alak: 'Edzés' és 'EDZES' ugyanaz."""
+    folded = unicodedata.normalize("NFKD", text.casefold())
+    return "".join(c for c in folded if not unicodedata.combining(c))
+
+
+def compile_terms(spec: str | list[str] | None) -> list[tuple[str, re.Pattern]]:
+    """'edzés*, workout, #ad' -> [(megjelenített szó, minta), …]
+
+    A szó teljes szóra illeszkedik; a végére tett '*' a szó elejére illeszkedést jelent
+    (az 'edzés*' megtalálja az 'edzések', 'edzésterv' szavakat is). Vessző, pontosvessző vagy
+    sortörés választja el őket. Több szavas kifejezés is lehet ('full body').
+    """
+    if not spec:
+        return []
+    items = re.split(r"[,;\n]+", spec) if isinstance(spec, str) else list(spec)
+    terms: list[tuple[str, re.Pattern]] = []
+    for raw in items:
+        raw = raw.strip()
+        prefix = raw.endswith("*")
+        norm = _norm(raw.rstrip("*").strip())
+        if not norm:
+            continue
+        pattern = r"(?<!\w)" + re.escape(norm) + ("" if prefix else r"(?!\w)")
+        terms.append((raw, re.compile(pattern)))
+    return terms
+
+
 # -- motor --------------------------------------------------------------------
 @dataclass
 class Summary:
     downloaded: list[str] = field(default_factory=list)
     skipped: int = 0  # már letöltött, vagy élő közvetítés
     too_short: int = 0
+    filtered: int = 0  # a szószűrő miatt kihagyott
+    would_download: int = 0  # csak listázás módban: ennyit töltene le
     errors: int = 0
     cancelled: bool = False
 
@@ -188,6 +220,8 @@ class _Logger:
         elif "Kihagyva (" in msg:  # a saját szűrőnk üzenete
             if "túl rövid" in msg:
                 self.summary.too_short += 1
+            elif "Kihagyva (szűrő" in msg:
+                self.summary.filtered += 1
             else:
                 self.summary.skipped += 1
             self.log("↷ " + msg.removeprefix("[download] "))
@@ -214,6 +248,10 @@ class Downloader:
         progress: Callable[[float, str], None] | None = None,
         kind: str = "shorts",
         min_minutes: float = 0,
+        include: str | list[str] | None = None,
+        exclude: str | list[str] | None = None,
+        search_meta: bool = False,
+        dry_run: bool = False,
         limit: int | None = None,
         compat_codec: bool = True,
         use_archive: bool = True,
@@ -229,6 +267,10 @@ class Downloader:
         self.progress = progress or (lambda pct, text: None)
         self.kind = kind
         self.min_minutes = max(0.0, float(min_minutes or 0))
+        self.include = compile_terms(include)
+        self.exclude = compile_terms(exclude)
+        self.search_meta = search_meta  # a leírásban, címkékben, kategóriában is keressen
+        self.dry_run = dry_run  # csak listáz, nem tölt le
         self.limit = limit
         self.compat_codec = compat_codec
         self.use_archive = use_archive
@@ -239,6 +281,8 @@ class Downloader:
         self._cancelled = False
         self._announced: set[str] = set()
         self._active_min = 0  # másodperc; az éppen futó célra érvényes szűrő
+        self._apply_words = False  # az éppen futó célra élnek-e a szószűrők
+        self._summary = Summary()
 
     def cancel(self) -> None:
         self._cancelled = True
@@ -280,6 +324,8 @@ class Downloader:
         js = find_js_runtimes()
         if js:
             opts["js_runtimes"] = js
+        if self.dry_run:
+            opts["simulate"] = True  # a szűrők lefutnak, de nem tölt le és nem ír archívumot
         if self.limit:
             opts["max_downloads"] = self.limit  # csak az ÚJ letöltéseket számolja
         if self.use_archive:
@@ -302,6 +348,33 @@ class Downloader:
         if self._active_min and duration is not None and duration < self._active_min:
             return (f"Kihagyva (túl rövid: {fmt_duration(duration)}, "
                     f"minimum {fmt_duration(self._active_min)}): {title}")
+        reason = self._word_filter(info, info.get("title") or "", incomplete)
+        if reason:
+            return reason
+        if self.dry_run and not incomplete:
+            self._summary.would_download += 1
+            length = f" ({fmt_duration(duration)})" if duration else ""
+            self.log(f"✔ Letöltené: {title}{length}")
+        return None
+
+    def _word_filter(self, info, title: str, incomplete: bool) -> str | None:
+        """Szószűrő a címen (és kérésre a leírás/címkék/kategória alapján)."""
+        if not self._apply_words or not (self.include or self.exclude):
+            return None
+        if not title:  # cím nélküli (pl. burkoló) bejegyzést nincs mi alapján megítélni
+            return None
+        parts = [title]
+        if self.search_meta and not incomplete:  # ezek csak a teljes lekérdezés után ismertek
+            parts += [info.get("description") or "", " ".join(info.get("tags") or []),
+                      " ".join(info.get("categories") or [])]
+        text = _norm("\n".join(parts))
+        for term, pat in self.exclude:
+            if pat.search(text):
+                return f"Kihagyva (szűrő: tiltott szó „{term}”): {title}"
+        if self.include and not any(pat.search(text) for _, pat in self.include):
+            if self.search_meta and incomplete:
+                return None  # a leírás/címkék még nem ismertek: később döntünk
+            return f"Kihagyva (szűrő: egyik keresett szót sem tartalmazza): {title}"
         return None
 
     def _on_progress(self, d: dict) -> None:
@@ -338,10 +411,18 @@ class Downloader:
 
     # -- futtatás -----------------------------------------------------------
     def _run_target(self, target: Target, summary: Summary) -> None:
-        self._active_min = int(self.min_minutes * 60) if target.apply_min else 0
+        self._active_min = int(self.min_minutes * 60) if target.apply_filters else 0
+        self._apply_words = target.apply_filters
+        self._summary = summary
         self._announced = set()
         extra = f", legalább {self.min_minutes:g} perces" if self._active_min else ""
         self.log(f"▶ {target.folder}{extra}: {target.url}")
+        if self._apply_words and self.include:
+            self.log("  csak ezeket tartalmazza: " + ", ".join(t for t, _ in self.include))
+        if self._apply_words and self.exclude:
+            self.log("  ezeket nem tartalmazhatja: " + ", ".join(t for t, _ in self.exclude))
+        if self.dry_run:
+            self.log("  (csak listázás: nem tölt le semmit)")
         errors_before = summary.errors
         with yt_dlp.YoutubeDL(self.build_options(summary, target)) as ydl:
             try:
@@ -385,11 +466,17 @@ class Downloader:
                     summary.cancelled = True
                     break
                 self._run_target(target, summary)
-        parts = [f"{len(summary.downloaded)} új videó", f"{summary.skipped} már megvolt"]
+        if self.dry_run:
+            parts = [f"{summary.would_download} videót töltene le"]
+        else:
+            parts = [f"{len(summary.downloaded)} új videó"]
+        parts.append(f"{summary.skipped} már megvolt")
         if self.min_minutes:
             parts.append(f"{summary.too_short} túl rövid")
+        if self.include or self.exclude:
+            parts.append(f"{summary.filtered} a szűrő miatt kihagyva")
         parts.append(f"{summary.errors} hiba")
-        self.log("Kész: " + ", ".join(parts) + ".")
+        self.log(("Kész (csak listázás): " if self.dry_run else "Kész: ") + ", ".join(parts) + ".")
         return summary
 
 
@@ -408,6 +495,16 @@ def build_parser(default_kind: str = "shorts") -> argparse.ArgumentParser:
     ap.add_argument("--min-minutes", type=float, default=5, metavar="PERC",
                     help="a hosszú videóknál csak a legalább ennyi perceseket tölti le (alapból: %(default)s; "
                          "a Shortokra nem vonatkozik)")
+    ap.add_argument("--include", metavar="SZAVAK",
+                    help="hosszú videóknál csak azok, amelyek címében szerepel valamelyik szó; vesszővel elválasztva, "
+                         "pl. \"edzés*, workout*, training*\" (a * szó elejére illeszt; ékezet és kis-/nagybetű nem számít)")
+    ap.add_argument("--exclude", metavar="SZAVAK",
+                    help="hosszú videóknál azok kihagyása, amelyek címében szerepel valamelyik szó, "
+                         "pl. \"reklám*, sponsor*, ad, promo*\"")
+    ap.add_argument("--search-meta", action="store_true",
+                    help="a szavakat a leírásban, címkékben és kategóriában is keresse (lassabb: videónként külön lekérdezés)")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="csak listázza, mit töltene le (és mit hagy ki), nem tölt le semmit")
     ap.add_argument("-n", "--limit", type=int, help="forrásonként legfeljebb ennyi ÚJ (legfrissebb) videó")
     ap.add_argument("--any-codec", action="store_true",
                     help="azonos felbontásnál ne részesítse előnyben a H.264-et (VP9/AV1 is jöhet)")
@@ -427,6 +524,10 @@ def main(argv: list[str] | None = None, default_kind: str = "shorts") -> int:
         args.output,
         kind=args.kind,
         min_minutes=args.min_minutes,
+        include=args.include,
+        exclude=args.exclude,
+        search_meta=args.search_meta,
+        dry_run=args.dry_run,
         limit=args.limit,
         compat_codec=not args.any_codec,
         use_archive=not args.no_archive,

@@ -29,6 +29,7 @@ HERE = Path(__file__).resolve().parent
 PAGE = HERE / "web_ui.html"
 MAX_BODY = 64 * 1024
 MAX_LINKS = 200
+MAX_TERMS_LEN = 1000
 
 
 class Busy(Exception):
@@ -83,12 +84,16 @@ class Job:
                 "downloaded": len(s.downloaded),
                 "skipped": s.skipped,
                 "too_short": s.too_short,
+                "filtered": s.filtered,
+                "would_download": s.would_download,
+                "dry_run": dl.dry_run,
                 "errors": s.errors,
                 "cancelled": s.cancelled,
             }
         except Exception as exc:  # a szerver ne dőljön el egy váratlan hibától
             self._log(rid, f"✖ {exc}")
-            result = {"downloaded": 0, "skipped": 0, "too_short": 0, "errors": 1, "cancelled": False}
+            result = {"downloaded": 0, "skipped": 0, "too_short": 0, "filtered": 0, "would_download": 0,
+                      "dry_run": False, "errors": 1, "cancelled": False}
         with self.lock:
             self.running = False
             self.result = result
@@ -148,11 +153,20 @@ def parse_config(data: dict) -> tuple[list[str], dict]:
         if limit < 1:
             raise ValueError("A darabszám legalább 1 legyen, vagy hagyd üresen.")
 
+    include = str(data.get("include") or "").strip()
+    exclude = str(data.get("exclude") or "").strip()
+    if len(include) > MAX_TERMS_LEN or len(exclude) > MAX_TERMS_LEN:
+        raise ValueError(f"A szólisták legfeljebb {MAX_TERMS_LEN} karakteresek lehetnek.")
+
     out_dir = str(data.get("outDir") or "").strip() or str(default_output_dir())
     return links, {
         "out_dir": out_dir,
         "kind": kind,
         "min_minutes": min_minutes,
+        "include": include,
+        "exclude": exclude,
+        "search_meta": bool(data.get("searchMeta")),
+        "dry_run": bool(data.get("dryRun")),
         "limit": limit,
         "compat_codec": bool(data.get("compat", True)),
         "cookies_browser": "edge" if data.get("edge") else None,

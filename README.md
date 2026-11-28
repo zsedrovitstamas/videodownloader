@@ -32,14 +32,32 @@ A `start_web.bat` egy helyi szervert indít, az oldal a `http://127.0.0.1:8765/`
 * **Linkek**: soronként egy. Lehet csatorna (`https://www.youtube.com/@Nev` vagy `@Nev`), lejátszási lista vagy egyetlen videó.
 * **Mit töltsön le egy csatornáról**: mindkettőt, csak Shortokat, vagy csak hosszú videókat. Ha a link már konkrét fület tartalmaz (`…/shorts`, `…/videos`), azt tölti le, és ez a választás nem számít.
 * **Legalább (perc)**: a hosszú videóknál ennél rövidebbeket kihagyja (alapból 5). Az élő közvetítéseket is kihagyja. A Shortokra és az egyenként megadott videókra nem vonatkozik.
+* **Szűrés cím alapján**: lásd lent, a „Reklámok kiszűrése, csak az edzések” részt.
 * **Legfeljebb**: forrásonként legfeljebb ennyi *új* videót tölt le, a legfrissebbektől kezdve. A már letöltöttek nem számítanak bele.
 * Másik portra: `python web_app.py --port 9000`.
+
+## Reklámok kiszűrése, csak az edzések
+
+A hosszú videókat a **címük** alapján is szűrheted (a böngészős oldalon a „Szűrés cím alapján” blokk, parancssorban `--include` és `--exclude`):
+
+```
+python long_videos.py @ChrissiGlow --include "edzés*, workout*, training*" --exclude "reklám*, sponsor*, ad, promo*"
+```
+
+* **Csak ezeket**: csak azok a videók jönnek, amelyek címében szerepel legalább az egyik szó.
+* **Ezeket nem**: azok kimaradnak, amelyek címében szerepel valamelyik. Ha mindkettő meg van adva, előbb a kihagyás számít.
+* Vesszővel (vagy pontosvesszővel) elválasztva; több szavas kifejezés is lehet (`full body`). A kis-/nagybetű és az ékezet nem számít (`EDZES` = `edzés`).
+* **A szó teljes szóra illeszkedik.** A végére tett `*` a szó elejére illeszt: az `edzés*` megtalálja az „edzések”, „edzésterv” szavakat is, az `ad` viszont csak az önálló „ad” szót (a „head”, „Adidas” kimarad). Vigyázz: a `reklám*` a „reklámmentes” szót is megfogja, ilyenkor használd csillag nélkül (`reklám`).
+* **Leírásban és címkékben is keressen** (`--search-meta`): ilyenkor a leírást, a címkéket és a kategóriát is vizsgálja. Pontosabb lehet, de lassabb, mert videónként külön lekérdezés kell, és a leírásokban gyakran van reklámszöveg az edzésvideóknál is (pl. „Sponsored by…”), ezért a kihagyó szavaknál óvatosan használd.
+* **Csak listázás** (`--dry-run`): nem tölt le semmit, csak kiírja, melyiket töltené le (`✔ Letöltené`) és melyiket hagyná ki, és miért. **Először ezzel próbáld ki a szólistát**, mert kihagyott videót csak ennek alapján vehetsz észre.
+* A szűrők a csatorna hosszú videóira és a lejátszási listákra élnek; a Shortokra és az egyenként megadott videókra nem.
 
 ## Parancssor
 
 ```
 python long_videos.py @ChrissiGlow                       # csak a legalább 5 perces videók
 python long_videos.py @ChrissiGlow --min-minutes 20 -n 10
+python long_videos.py @ChrissiGlow --include "edzés*, workout*" --exclude "reklám*" --dry-run
 python shorts_downloader.py @ChrissiGlow --kind both     # Shortok + hosszú videók
 python shorts_downloader.py https://www.youtube.com/@ChrissiGlow/shorts
 python shorts_downloader.py link1 link2 link3 -o D:\Videok
@@ -50,6 +68,10 @@ python shorts_downloader.py link1 link2 link3 -o D:\Videok
 | `-o MAPPA` | célmappa (alapból `~/Videos/YouTube letöltések`) |
 | `--kind shorts\|videos\|both` | csatorna főoldalánál mit töltsön (a `long_videos.py` alapja: `videos`) |
 | `--min-minutes PERC` | hosszú videóknál a minimum hossz (alapból 5) |
+| `--include SZAVAK` | hosszú videóknál csak a címükben ezeket tartalmazók |
+| `--exclude SZAVAK` | hosszú videóknál a címükben ezeket tartalmazók kihagyása |
+| `--search-meta` | a szavakat a leírásban, címkékben, kategóriában is keresse |
+| `--dry-run` | csak listáz, nem tölt le semmit |
 | `-n DB` / `--limit DB` | forrásonként legfeljebb DB új videó |
 | `--any-codec` | VP9/AV1 is jöhet azonos felbontásnál |
 | `--no-archive` | ne jegyezze fel a letöltötteket |
