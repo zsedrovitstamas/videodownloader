@@ -116,6 +116,21 @@
       <input id="outDir" type="text" spellcheck="false">
     </div>
 
+    <details class="filters">
+      <summary>Sebesség</summary>
+      <div class="row">
+        <div>
+          <label for="fragments">Párhuzamos darabok</label>
+          <input id="fragments" type="number" min="1" max="16" step="1" value="4" inputmode="numeric">
+          <p class="hint">Csak a darabokból álló (HLS/DASH) videóknál gyorsít. A YouTube sima formátumainál nem; ahhoz a gyors mód kell.</p>
+        </div>
+      </div>
+      <div class="checks">
+        <label><input id="fast" type="checkbox"> Gyors mód (több kapcsolat fájlonként, aria2c)</label>
+      </div>
+      <p class="hint">Az <code>aria2c</code>-t külön kell telepíteni (Windows: <code>winget install aria2.aria2</code>, utána indítsd újra a letöltőt). Ha nincs telepítve, a program szól, és a normál letöltővel megy tovább. Gyors módban a haladásjelző egy videón belül nem frissül.</p>
+    </details>
+
     <div class="checks">
       <label><input id="compat" type="checkbox" checked> Kompatibilis kodek (H.264)</label>
       <label><input id="edge" type="checkbox"> Edge bejelentkezés használata</label>
@@ -143,8 +158,8 @@
   const $ = (id) => document.getElementById(id);
   const TOKEN = document.querySelector('meta[name=token]').content;
   const DEFAULT_DIR = document.querySelector('meta[name=default-dir]').content;
-  const FIELDS = ['links', 'minMinutes', 'limit', 'outDir', 'include', 'exclude'];
-  const CHECKS = ['compat', 'edge', 'searchMeta', 'dryRun'];
+  const FIELDS = ['links', 'minMinutes', 'limit', 'outDir', 'include', 'exclude', 'fragments'];
+  const CHECKS = ['compat', 'edge', 'searchMeta', 'dryRun', 'fast'];
 
   async function api(path, body) {
     const opt = body === undefined
@@ -170,6 +185,8 @@
     edge: $('edge').checked,
     searchMeta: $('searchMeta').checked,
     dryRun: $('dryRun').checked,
+    fragments: $('fragments').value,
+    fast: $('fast').checked,
   });
 
   // -- az űrlap értékeinek megjegyzése (csak kényelmi funkció) --
@@ -185,7 +202,7 @@
       const r = document.querySelector('input[name=kind][value="' + f.kind + '"]');
       if (r) r.checked = true;
       $('compat').checked = f.compat !== false;
-      ['edge', 'searchMeta', 'dryRun'].forEach((k) => { $(k).checked = !!f[k]; });
+      ['edge', 'searchMeta', 'dryRun', 'fast'].forEach((k) => { $(k).checked = !!f[k]; });
     } catch (e) { /* hibás mentett adat: marad az alap */ }
   }
   function syncMin() {

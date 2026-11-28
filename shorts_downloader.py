@@ -160,6 +160,11 @@ def find_js_runtimes() -> dict[str, dict]:
     return {name: {} for name in JS_RUNTIMES if shutil.which(name)}
 
 
+def find_aria2c() -> str | None:
+    """Több kapcsolatos (gyors) letöltéshez; külön telepítendő (winget install aria2.aria2)."""
+    return shutil.which("aria2c")
+
+
 def fmt_duration(seconds: float) -> str:
     m, s = divmod(int(seconds), 60)
     h, m = divmod(m, 60)
@@ -252,6 +257,8 @@ class Downloader:
         exclude: str | list[str] | None = None,
         search_meta: bool = False,
         dry_run: bool = False,
+        fragments: int = 4,
+        multi_connection: bool = False,
         limit: int | None = None,
         compat_codec: bool = True,
         use_archive: bool = True,
@@ -271,6 +278,11 @@ class Downloader:
         self.exclude = compile_terms(exclude)
         self.search_meta = search_meta  # a leírásban, címkékben, kategóriában is keressen
         self.dry_run = dry_run  # csak listáz, nem tölt le
+        # Ennyi darabot tölt egyszerre a darabokból álló (HLS/DASH) videóknál. A YouTube sima
+        # formátumaira nem hat: azokat a yt-dlp egy kapcsolaton, részletekben tölti le.
+        self.fragments = max(1, min(16, int(fragments or 1)))
+        # aria2c-vel 16 kapcsolaton tölt egy fájlt (ez gyorsít a YouTube sima formátumainál is)
+        self.multi_connection = multi_connection
         self.limit = limit
         self.compat_codec = compat_codec
         self.use_archive = use_archive
@@ -301,6 +313,7 @@ class Downloader:
             "ignoreerrors": "only_download",  # egy hibás videó ne állítsa le az egész csatornát
             "retries": 10,
             "fragment_retries": 10,
+            "concurrent_fragment_downloads": self.fragments,
             "sleep_interval": 1,  # kíméletes tempó, kisebb esély a kitiltásra
             "max_sleep_interval": 3,
             "noprogress": True,
@@ -324,6 +337,9 @@ class Downloader:
         js = find_js_runtimes()
         if js:
             opts["js_runtimes"] = js
+        if self.multi_connection and find_aria2c():
+            # csak a sima http(s) letöltéseket adja át az aria2c-nek (a yt-dlp 'http' kulcsa a https-t is jelenti)
+            opts["external_downloader"] = {"http": "aria2c"}
         if self.dry_run:
             opts["simulate"] = True  # a szűrők lefutnak, de nem tölt le és nem ír archívumot
         if self.limit:
@@ -450,6 +466,13 @@ class Downloader:
         if not find_js_runtimes():
             self.log("⚠ Nincs Deno/Node.js telepítve: a YouTube a legjobb formátumokat enélkül "
                      "gyakran nem adja ki (alacsony felbontás). Lásd a README-t.")
+        if self.multi_connection:
+            if find_aria2c():
+                self.log("⚡ Gyors mód: aria2c, több kapcsolat fájlonként "
+                         "(a haladásjelző ilyenkor egy videón belül nem frissül).")
+            else:
+                self.log("⚠ Gyors módhoz aria2c kell, de nincs telepítve (Windows: winget install aria2.aria2, "
+                         "utána új ablak). Addig a normál letöltővel megy.")
         self.log(f"Célmappa: {self.out_dir}")
         for item in items:
             if self._cancelled:
@@ -505,6 +528,11 @@ def build_parser(default_kind: str = "shorts") -> argparse.ArgumentParser:
                     help="a szavakat a leírásban, címkékben és kategóriában is keresse (lassabb: videónként külön lekérdezés)")
     ap.add_argument("--dry-run", action="store_true",
                     help="csak listázza, mit töltene le (és mit hagy ki), nem tölt le semmit")
+    ap.add_argument("-N", "--concurrent-fragments", type=int, default=4, metavar="DB",
+                    help="darabokból álló (HLS/DASH) videóknál ennyi darabot tölt egyszerre, 1-16 "
+                         "(alapból: %(default)s); a YouTube sima formátumaira nem hat, ahhoz --aria2c kell")
+    ap.add_argument("--aria2c", action="store_true",
+                    help="gyors mód: aria2c-vel több kapcsolaton tölt egy fájlt (az aria2c-t külön kell telepíteni)")
     ap.add_argument("-n", "--limit", type=int, help="forrásonként legfeljebb ennyi ÚJ (legfrissebb) videó")
     ap.add_argument("--any-codec", action="store_true",
                     help="azonos felbontásnál ne részesítse előnyben a H.264-et (VP9/AV1 is jöhet)")
@@ -528,6 +556,8 @@ def main(argv: list[str] | None = None, default_kind: str = "shorts") -> int:
         exclude=args.exclude,
         search_meta=args.search_meta,
         dry_run=args.dry_run,
+        fragments=args.concurrent_fragments,
+        multi_connection=args.aria2c,
         limit=args.limit,
         compat_codec=not args.any_codec,
         use_archive=not args.no_archive,

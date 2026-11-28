@@ -153,6 +153,13 @@ def parse_config(data: dict) -> tuple[list[str], dict]:
         if limit < 1:
             raise ValueError("A darabszám legalább 1 legyen, vagy hagyd üresen.")
 
+    try:
+        fragments = int(data.get("fragments") or 4)
+    except (TypeError, ValueError):
+        raise ValueError("A párhuzamos darabok száma egész szám legyen (1-16).") from None
+    if not 1 <= fragments <= 16:
+        raise ValueError("A párhuzamos darabok száma 1 és 16 között legyen.")
+
     include = str(data.get("include") or "").strip()
     exclude = str(data.get("exclude") or "").strip()
     if len(include) > MAX_TERMS_LEN or len(exclude) > MAX_TERMS_LEN:
@@ -167,6 +174,8 @@ def parse_config(data: dict) -> tuple[list[str], dict]:
         "exclude": exclude,
         "search_meta": bool(data.get("searchMeta")),
         "dry_run": bool(data.get("dryRun")),
+        "fragments": fragments,
+        "multi_connection": bool(data.get("fast")),
         "limit": limit,
         "compat_codec": bool(data.get("compat", True)),
         "cookies_browser": "edge" if data.get("edge") else None,

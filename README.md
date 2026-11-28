@@ -72,6 +72,8 @@ python shorts_downloader.py link1 link2 link3 -o D:\Videok
 | `--exclude SZAVAK` | hosszú videóknál a címükben ezeket tartalmazók kihagyása |
 | `--search-meta` | a szavakat a leírásban, címkékben, kategóriában is keresse |
 | `--dry-run` | csak listáz, nem tölt le semmit |
+| `-N DB` / `--concurrent-fragments DB` | darabokból álló videóknál ennyi darab egyszerre (1-16, alapból 4) |
+| `--aria2c` | gyors mód: aria2c-vel több kapcsolat fájlonként (külön telepítendő) |
 | `-n DB` / `--limit DB` | forrásonként legfeljebb DB új videó |
 | `--any-codec` | VP9/AV1 is jöhet azonos felbontásnál |
 | `--no-archive` | ne jegyezze fel a letöltötteket |
@@ -100,6 +102,16 @@ Más elnevezéshez használd a `--template` kapcsolót ([yt-dlp sablon](https://
 Felbontás szerint a legjobbat választja (a Shorts általában 1080×1920; a hosszú videóknál ami elérhető, akár 4K is), azon belül a legnagyobb fps-t. Azonos felbontásnál a H.264/AAC-t részesíti előnyben, mert ez mindenhol lejátszható és vágóprogramba is betölthető. Ha inkább a YouTube eredeti (VP9/AV1) adatfolyamát szeretnéd, kapcsold ki a *Kompatibilis kodek* jelölőnégyzetet, illetve parancssorban használd az `--any-codec` kapcsolót. A kimenet MP4.
 
 A hosszú videók nagyok lehetnek (egy 1080p-s óra több GB), ellenőrizd a szabad helyet.
+
+## Sebesség
+
+Három, egymástól független dolog számít:
+
+1. **Deno/Node.js telepítve legyen** (lásd a gyors indítást). Ha nincs, a YouTube erősen lelassíthatja a letöltést (gyakran néhány száz KB/s-ra), mert a program nem tudja feloldani a védelmét. Ha lassúnak találod a letöltést, ezt ellenőrizd először: a napló elején szerepel egy `⚠ Nincs Deno/Node.js telepítve` figyelmeztetés, ha hiányzik.
+2. **Párhuzamos darabok** (`-N`, alapból 4): a darabokból álló (HLS/DASH) videóknál egyszerre több darabot tölt. Helyi tesztben 12 darabos videónál 2–4×-es volt a gyorsulás. **A YouTube sima formátumainál nem hat**, mert azokat a yt-dlp egyetlen kapcsolaton, részletekben tölti le (helyi tesztben sima fájlnál 1,0× volt).
+3. **Gyors mód** (`--aria2c`, az oldalon a „Sebesség” blokk): az `aria2c` letöltővel egy fájlt 16 kapcsolaton tölt, ez gyorsít a YouTube sima formátumainál is, ahol a kapcsolatonkénti sebesség a szűk keresztmetszet. Az `aria2c`-t külön kell telepíteni (Windows: `winget install aria2.aria2`, utána új ablak). Gyors módban egy videón belül a haladásjelző nem frissül. A bekötését (hogy csak a sima http(s)-t adja át az aria2c-nek) ellenőriztem, de éles YouTube-letöltésen nem próbáltam, ezért nem tudom megígérni, hogy mekkora lesz a gyorsulás.
+
+Videók egyszerre több szálon nem töltődnek: ez nem gyorsítana a kapcsolatonkénti korláton, és a YouTube könnyebben letilthat.
 
 ## Hibaelhárítás
 
