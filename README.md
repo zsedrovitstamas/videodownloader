@@ -1,6 +1,6 @@
-# YouTube letöltő: Shortok és hosszú (edzés) videók
+# YouTube és Facebook letöltő: Shortok, hosszú (edzés) videók, Reels
 
-Egy YouTube-csatorna linkjéből letölti a **Shortokat** és/vagy a **hosszabb videókat** (például csak a legalább 5 percesek edzésvideókat) a lehető legjobb felbontásban, rendezett fájlnevekkel. A `yt-dlp` motort használja, ezért nincs szükség a böngészőbővítményre (Video DownloadHelper): ez végigmegy a teljes csatornán, nem csak az éppen betöltött videókon.
+Egy YouTube-csatorna linkjéből letölti a **Shortokat** és/vagy a **hosszabb videókat** (például csak a legalább 5 percesek edzésvideókat), az egyes **Facebook Reels** linkeket pedig külön (lásd lent), a lehető legjobb felbontásban, rendezett fájlnevekkel. A `yt-dlp` motort használja, ezért nincs szükség a böngészőbővítményre (Video DownloadHelper): ez végigmegy a teljes csatornán, nem csak az éppen betöltött videókon.
 
 Háromféleképpen használható, mind ugyanazt a motort használja:
 
@@ -35,6 +35,32 @@ A `start_web.bat` egy helyi szervert indít, az oldal a `http://127.0.0.1:8765/`
 * **Szűrés cím alapján**: lásd lent, a „Reklámok kiszűrése, csak az edzések” részt.
 * **Legfeljebb**: forrásonként legfeljebb ennyi *új* videót tölt le, a legfrissebbektől kezdve. A már letöltöttek nem számítanak bele.
 * Másik portra: `python web_app.py --port 9000`.
+
+## Facebook Reels
+
+Az **egyes** Facebook Reels (és videó) linkeket a letöltő le tudja tölteni, a `Reels/` almappába kerülnek (a csatornanév mappáján belül), ugyanazzal az elnevezéssel és minőségi beállításokkal, mint a YouTube-videók:
+
+```
+https://www.facebook.com/reel/1234567890123456
+https://www.facebook.com/watch/?v=1234567890
+https://www.facebook.com/Oldalnev/videos/1234567890
+https://fb.watch/abcDEF123/
+```
+
+**Egy profil vagy oldal „Reels” fülét** (pl. `…/profile.php?id=…&sk=reels_tab`) a letöltő **nem tudja végigjárni**, mert a yt-dlp-ben nincs hozzá lista-kinyerő. Ilyen linknél a program egyértelmű hibaüzenettel jelzi ezt, és a lista összegyűjtését a **bejelentkezett böngésződre** bízza:
+
+1. Nyisd meg a böngészős oldalt (`start_web.bat`), és bontsd ki a **Facebook Reels linkjeinek összegyűjtése** blokkot.
+2. Húzd a **Reels-linkek gyűjtése** gombot a könyvjelzősávba (Edge-ben a `Ctrl+Shift+B` kapcsolja be). Ne kattints rá az oldalon, csak húzd.
+3. Nyisd meg a Facebookon a profil **Reels** fülét, és kattints a könyvjelzőre. Egy panel jelenik meg, a lap automatikusan legörög, és a panel élőben mutatja a talált Reels linkeket (egyedi `…/reel/ID` címek, a zaj és a duplikátumok kiszűrve). Az **Elég ennyi** gombbal bármikor leállíthatod.
+4. A panelen kattints a **Másolás** gombra, és illeszd be a linkeket a letöltő **Linkek** mezőjébe.
+
+Ha a könyvjelző nem működik (a Facebook védelme blokkolhatja), a blokkban lévő kódot a Facebook-oldal konzoljába is bemásolhatod (F12, Console; Edge-ben előbb be kell írnod: `allow pasting`).
+
+Jó tudni:
+* Ezt a segédet kamu „Facebook” oldalon próbáltam ki (végtelen görgetés, zajos linkek, szigorú Trusted Types és stílus-CSP mellett), **a valódi Facebookon nem**, mert innen nem érhető el. A Facebook oldalszerkezete változhat; ha a panel 0 linket talál, szólj.
+* Néhány Reels csak bejelentkezve tölthető le: ilyenkor jelöld be az **Edge bejelentkezés használata** opciót.
+* A Facebook letöltések szűrői (perc, szavak) nem érvényesek: az egyenként megadott linkeket mindig letölti.
+* A `fb.watch` és a `/share/…` rövid linkeket a program az átirányítás követésével próbálja letölteni; ezt nem tudtam kipróbálni.
 
 ## Reklámok kiszűrése, csak az edzések
 
@@ -88,7 +114,10 @@ python shorts_downloader.py link1 link2 link3 -o D:\Videok
 ```
 <célmappa>/<csatornanév>/Shorts/2025-03-14 - Szép smink #1 [AbCdEf12345].mp4
 <célmappa>/<csatornanév>/Videók/2025-03-12 - 30 perces teljes test edzés [XyZ98765432].mp4
+<célmappa>/<oldalnév>/Reels/0000-00-00 - Reel címe [1234567890123456].mp4   (Facebook)
 ```
+
+(Ha a Facebook nem ad feltöltési dátumot, a név elején `0000-00-00` áll.)
 
 * dátum (a feltöltés napja) → név szerint rendezve időrendben látszanak;
 * a cím végi hashtagek (`#shorts #makeup`) lekerülnek, az ékezetek megmaradnak;

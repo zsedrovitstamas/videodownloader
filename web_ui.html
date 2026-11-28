@@ -41,6 +41,14 @@
   .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 16px; margin-top: 16px; }
   .row label { margin-bottom: 6px; }
   .folder { margin-top: 16px; }
+  details.filters { margin-bottom: 0; }
+  details#fb { margin-top: 16px; }
+  ol.steps { margin: 10px 0 12px; padding-left: 22px; }
+  ol.steps li { margin-bottom: 6px; }
+  a.bm { display: inline-block; padding: 4px 12px; border: 1px solid var(--line); border-radius: 8px;
+         background: var(--bg); color: var(--text); font-weight: 600; text-decoration: none; cursor: grab; }
+  #fb-code { height: 120px; margin-top: 6px; font-size: .8rem; }
+  kbd { border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; font-size: .85em; }
   details.filters { margin-top: 16px; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px 12px; }
   details.filters summary { font-weight: 600; cursor: pointer; }
   details.filters .row, details.filters .checks { margin-top: 12px; }
@@ -83,7 +91,7 @@
   <section class="card" aria-label="Beállítások">
     <label for="links">Linkek</label>
     <textarea id="links" spellcheck="false" placeholder="https://www.youtube.com/@ChrissiGlow&#10;https://www.youtube.com/@MasterNev/shorts&#10;@MasodikCsatorna"></textarea>
-    <p class="hint">Soronként egy: csatorna linkje vagy <code>@név</code>, lejátszási lista, vagy egyetlen videó. Ha a link már konkrét fület is tartalmaz (<code>…/shorts</code>, <code>…/videos</code>), azt tölti le, a lenti választás ilyenkor nem számít.</p>
+    <p class="hint">Soronként egy: YouTube-csatorna linkje vagy <code>@név</code>, lejátszási lista, egyetlen videó vagy Facebook Reel (<code>facebook.com/reel/…</code>; egy profil Reels füléhez lásd lent a gyűjtő segédet). Ha a link már konkrét fület is tartalmaz (<code>…/shorts</code>, <code>…/videos</code>), azt tölti le, a lenti választás ilyenkor nem számít.</p>
 
     <fieldset>
       <legend>Mit töltsön le egy csatornáról?</legend>
@@ -124,6 +132,19 @@
         <label><input id="searchMeta" type="checkbox"> Leírásban és címkékben is keressen <span class="hint">(lassabb)</span></label>
         <label><input id="dryRun" type="checkbox"> Csak listázás, nem tölt le semmit</label>
       </div>
+    </details>
+
+    <details class="filters" id="fb">
+      <summary>Facebook Reels linkjeinek összegyűjtése</summary>
+      <p class="hint">A letöltő az egyes Facebook Reels linkeket (<code>facebook.com/reel/…</code>) le tudja tölteni, egy profil „Reels” füléből viszont nem tud listát kinyerni. A listát a bejelentkezett böngésződ tudja összegyűjteni:</p>
+      <ol class="steps">
+        <li>Húzd ezt a gombot a könyvjelzősávba (Edge-ben a <kbd>Ctrl+Shift+B</kbd> kapcsolja be): <a id="fb-bookmarklet" class="bm" href="#" draggable="true">Reels-linkek gyűjtése</a> <span class="hint">(itt ne kattints rá, csak húzd)</span></li>
+        <li>Nyisd meg a Facebookon a profil <b>Reels</b> fülét, és kattints a könyvjelzőre. Automatikusan legörget, és a talált linkeket egy panelben mutatja.</li>
+        <li>A panelen kattints a <b>Másolás</b> gombra, majd illeszd be a fenti <b>Linkek</b> mezőbe.</li>
+      </ol>
+      <label for="fb-code">Ha a könyvjelző nem működik, másold ezt a kódot a Facebook-oldal konzoljába (F12, Console; Edge-ben előbb be kell írnod: <code>allow pasting</code>):</label>
+      <textarea id="fb-code" readonly spellcheck="false"></textarea>
+      <div class="actions"><button id="fb-copy" type="button">Kód másolása</button></div>
     </details>
 
     <div class="folder">
@@ -221,6 +242,94 @@
     dryRun: $('dryRun').checked,
     fragments: $('fragments').value,
     fast: $('fast').checked,
+  });
+
+  // -- Facebook Reels linkek gyűjtése a bejelentkezett böngészőből --
+  // Ez a függvény a Facebook oldalán fut (könyvjelzőből vagy konzolból), ezért teljesen önálló,
+  // és csak createElement/textContent/CSSOM-ot használ (innerHTML és style="" nélkül), hogy a
+  // Facebook szigorú védelmei (Trusted Types, CSP) ne tiltsák.
+  function fbCollector() {
+    var sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+    var found = new Map();
+    var stopped = false;
+    var old = document.getElementById('vd-reels-panel');
+    if (old) old.remove();
+
+    var panel = document.createElement('div');
+    panel.id = 'vd-reels-panel';
+    Object.assign(panel.style, {
+      position: 'fixed', top: '12px', right: '12px', width: '340px', zIndex: '2147483647',
+      background: '#fff', color: '#111', border: '2px solid #1d4ed8', borderRadius: '10px',
+      padding: '12px', font: '14px/1.4 system-ui, sans-serif', boxShadow: '0 6px 24px rgba(0,0,0,.35)'
+    });
+    var title = document.createElement('div');
+    Object.assign(title.style, { fontWeight: '700', marginBottom: '8px' });
+    var area = document.createElement('textarea');
+    area.readOnly = true;
+    Object.assign(area.style, { width: '100%', height: '140px', boxSizing: 'border-box', font: '12px monospace' });
+    var row = document.createElement('div');
+    Object.assign(row.style, { display: 'flex', gap: '8px', marginTop: '8px' });
+    var mk = function (label) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = label;
+      Object.assign(b.style, { padding: '6px 10px', cursor: 'pointer' });
+      row.appendChild(b);
+      return b;
+    };
+    var stopBtn = mk('Elég ennyi');
+    var copyBtn = mk('Másolás');
+    var closeBtn = mk('Bezár');
+    panel.appendChild(title);
+    panel.appendChild(area);
+    panel.appendChild(row);
+    document.body.appendChild(panel);
+
+    var grab = function () {
+      document.querySelectorAll('a[href*="/reel/"]').forEach(function (a) {
+        var m = null;
+        try { m = new URL(a.href, location.href).pathname.match(/^\/reel\/(\d+)/); } catch (e) { m = null; }
+        if (m && !found.has(m[1])) found.set(m[1], 'https://www.facebook.com/reel/' + m[1]);
+      });
+      area.value = Array.from(found.values()).join('\n');
+    };
+    stopBtn.onclick = function () { stopped = true; };
+    closeBtn.onclick = function () { stopped = true; panel.remove(); };
+    copyBtn.onclick = function () {
+      var text = area.value;
+      var fallback = function () { area.select(); document.execCommand('copy'); };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).catch(fallback);
+      } else {
+        fallback();
+      }
+      copyBtn.textContent = 'Átmásolva: ' + found.size + ' link';
+    };
+
+    return (async function () {
+      var stable = 0, last = -1;
+      while (!stopped && stable < 6) {
+        grab();
+        title.textContent = 'Gyűjtés… ' + found.size + ' Reel (legörgetés folyamatban)';
+        window.scrollTo(0, document.documentElement.scrollHeight);
+        await sleep(1500);
+        grab();
+        stable = found.size === last ? stable + 1 : 0;
+        last = found.size;
+      }
+      grab();
+      title.textContent = 'Kész: ' + found.size + ' Reel link. Kattints a Másolásra, majd illeszd be a letöltőbe.';
+      stopBtn.disabled = true;
+    })();
+  }
+
+  const FB_CODE = '(' + fbCollector.toString() + ')();';
+  $('fb-code').value = FB_CODE;
+  $('fb-bookmarklet').setAttribute('href', 'javascript:' + encodeURIComponent(FB_CODE + 'void 0'));
+  $('fb-bookmarklet').addEventListener('click', (e) => e.preventDefault());
+  $('fb-copy').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(FB_CODE); $('fb-copy').textContent = 'Átmásolva'; }
+    catch (e) { $('fb-code').select(); document.execCommand('copy'); $('fb-copy').textContent = 'Átmásolva'; }
   });
 
   // -- az űrlap értékeinek megjegyzése (csak kényelmi funkció) --

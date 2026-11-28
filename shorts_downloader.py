@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""YouTube letöltő – egy csatorna Shortjait és/vagy hosszabb (pl. edzés) videóit tölti le
-a lehető legjobb felbontásban, rendezett fájlnevekkel.
+"""YouTube/Facebook letöltő – egy YouTube-csatorna Shortjait és/vagy hosszabb (pl. edzés) videóit,
+valamint egyes Facebook Reels/videó linkeket tölt le a lehető legjobb felbontásban,
+rendezett fájlnevekkel.
 
 Használat (parancssor):
     python shorts_downloader.py https://www.youtube.com/@ChrissiGlow/shorts
@@ -91,6 +92,33 @@ def _parse(text: str) -> ParseResult:
     return p
 
 
+KIND_REELS = "Reels"
+
+FB_LIST_HELP = (
+    "A Facebook profil/oldal Reels (vagy Videók) fülét a letöltő nem tudja végigjárni, mert a yt-dlp-ben "
+    "nincs hozzá lista-kinyerő; csak az egyes Reels/videó linkeket (…/reel/12345…) tölti le. "
+    "Gyűjtsd ki a Reels linkeket a böngészőből (a böngészős oldalon a „Facebook Reels linkjeinek "
+    "gyűjtése” blokk), és illeszd be őket soronként a Linkek mezőbe."
+)
+
+
+def _plan_facebook(p: ParseResult, path: str) -> Target:
+    """Egyetlen Facebook Reel/videó; a profil- és oldalfüleket nem tudjuk listázni."""
+    from yt_dlp.extractor.facebook import FacebookIE, FacebookReelIE
+
+    url = urlunparse(p._replace(fragment=""))
+    host = p.netloc.lower()
+    is_reel = path.startswith("/reel/") or path.startswith("/share/r/")
+    if FacebookReelIE.suitable(url):
+        return Target(urlunparse(p._replace(query="", fragment="")), KIND_REELS, False)
+    if FacebookIE.suitable(url):
+        return Target(url, KIND_VIDEOS, False)
+    # rövid/megosztott linkek: a yt-dlp általános kinyerője követi az átirányítást a valódi videóra
+    if host == "fb.watch" or re.match(r"/share/(v|r|p)/[^/]+", path):
+        return Target(urlunparse(p._replace(query="", fragment="")), KIND_REELS if is_reel else KIND_VIDEOS, False)
+    raise ValueError(f"{FB_LIST_HELP} (Link: {url})")
+
+
 def plan(text: str, kind: str = "shorts") -> list[Target]:
     """Egy linkből letöltési célokat készít.
 
@@ -104,6 +132,9 @@ def plan(text: str, kind: str = "shorts") -> list[Target]:
     host = p.netloc.lower()
     path = p.path.rstrip("/")
     yt = host.endswith("youtube.com") or host == "youtu.be"
+
+    if host == "fb.watch" or host == "facebook.com" or host.endswith(".facebook.com"):
+        return [_plan_facebook(p, path)]
 
     if yt and _CHANNEL_ROOT.fullmatch(path):
         tabs = {"shorts": ["shorts"], "videos": ["videos"], "both": ["shorts", "videos"]}[kind]
