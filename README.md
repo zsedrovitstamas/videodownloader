@@ -76,6 +76,8 @@ python long_videos.py @ChrissiGlow --include "edzés*, workout*, training*" --ex
 * **A szó teljes szóra illeszkedik.** A végére tett `*` a szó elejére illeszt: az `edzés*` megtalálja az „edzések”, „edzésterv” szavakat is, az `ad` viszont csak az önálló „ad” szót (a „head”, „Adidas” kimarad). Vigyázz: a `reklám*` a „reklámmentes” szót is megfogja, ilyenkor használd csillag nélkül (`reklám`).
 * **Leírásban és címkékben is keressen** (`--search-meta`): ilyenkor a leírást, a címkéket és a kategóriát is vizsgálja. Pontosabb lehet, de lassabb, mert videónként külön lekérdezés kell, és a leírásokban gyakran van reklámszöveg az edzésvideóknál is (pl. „Sponsored by…”), ezért a kihagyó szavaknál óvatosan használd.
 * **Csak listázás** (`--dry-run`): nem tölt le semmit, csak kiírja, melyiket töltené le (`✔ Letöltené`) és melyiket hagyná ki, és miért. **Először ezzel próbáld ki a szólistát**, mert kihagyott videót csak ennek alapján vehetsz észre.
+  * **Gyors lista**: csatorna fülénél (Shorts, Videók…) és lejátszási listánál a program **nem kérdezi le külön a videókat**, a címet és a hosszt a listából veszi. Így a listázás néhány kérésből áll, és nem kell videónként várnia. (A „letöltés előtti” szünet, 1–3 mp, bejelentkezve 5–10 mp, listázásnál amúgy sem érvényes.) Ha a **Leírásban és címkékben is keressen** be van jelölve, vagy a `…/playlists` fület listázod, videónként kell lekérdezni, ez lassabb, és bejelentkezve videónként több kérés is megy, mindegyik előtt 1 mp szünettel.
+  * A gyors lista **nem ismeri fel** a tagoknak szóló, privát vagy törölt videókat (ezek csak a tényleges letöltésnél derülnek ki), így azokat is kiírhatja „Letöltené”-ként. A korábban elérhetetlennek jelöltek kimaradnak. Ha a lista nem tartalmaz hosszt, `(hossz ismeretlen)` áll a sor végén, mert a percszűrőt ilyenkor nem lehetett alkalmazni.
 * A szűrők a csatorna hosszú videóira és a lejátszási listákra élnek; a Shortokra és az egyenként megadott videókra nem.
 
 ## Parancssor
@@ -196,3 +198,8 @@ Ha egy videót nem lehet letölteni, mert csak csatorna-tagoknak szól, prémium
   Bejelentkezve a program lassabb tempóra vált (5–10 mp szünet videók között), hogy ne terhelje a fiókodat. Sok letöltésnél a YouTube a fiókot is korlátozhatja, ezért kisebb adagokban dolgozz (**Legfeljebb** mező), és ha tehetsz, ne a fő fiókodat használd. Ha bejelentkezve is bot-ellenőrzést kapsz, jelentkezz be újra a böngészőben, majd várj egy kicsit.
 * **Sok videónál időnként hiba**: a program kíméletes tempóval (1–3 mp szünet) dolgozik, egy hibás videó nem állítja le a többit; a végén összesítést ír.
 * **Foglalt port**: `python web_app.py --port 9000`.
+* **`Unable to download video: [Errno 2] No such file or directory: '….mp4.part-Frag66'`** (vagy `[WinError 32]`, `[Errno 13]`): helyi fájlhiba. A letöltő az ideiglenes (`.part`, `.part-FragN`) fájlokat írta, de mire olvasta volna, a Windows, a víruskereső vagy a OneDrive zárolta vagy törölte őket (a párhuzamos darabletöltésnél gyakoribb). A program ilyenkor magától:
+  1. a hátralévő darabokat mostantól egyesével tölti (nem párhuzamosan);
+  2. a forrás végén törli a hibás videó félbemaradt ideiglenes fájljait, és újra megpróbálja (ha sikerül, nem számít hibának).
+
+  Ha gyakran előfordul: válassz célmappát a OneDrive-on és a víruskereső élő védelmén kívül (pl. `C:\Letoltesek`), vagy állítsd a **Párhuzamos darabok** értékét 1-re.
