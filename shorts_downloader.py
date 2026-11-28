@@ -16,6 +16,7 @@ import argparse
 import re
 import shutil
 import sys
+import time
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -171,6 +172,23 @@ def fmt_duration(seconds: float) -> str:
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
 
 
+def fmt_size(n: float | None) -> str:
+    """Bájtok emberi alakban, tizedesvesszővel: 28 311 552 -> '27,0 MB'."""
+    if not n:
+        return "?"
+    unit = "B"
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or unit == "TB":
+            break
+        n /= 1024
+    text = f"{n:.0f}" if unit == "B" else f"{n:.1f}"
+    return f"{text.replace('.', ',')} {unit}"
+
+
+def fmt_speed(bytes_per_sec: float | None) -> str:
+    return f"{fmt_size(bytes_per_sec)}/s" if bytes_per_sec else "?"
+
+
 # -- szószűrők ----------------------------------------------------------------
 def _norm(text: str) -> str:
     """Kis-/nagybetű és ékezet nélküli alak: 'Edzés' és 'EDZES' ugyanaz."""
@@ -208,6 +226,8 @@ class Summary:
     too_short: int = 0
     filtered: int = 0  # a szószűrő miatt kihagyott
     would_download: int = 0  # csak listázás módban: ennyit töltene le
+    bytes: int = 0  # a futás alatt letöltött adatmennyiség
+    avg_speed: float | None = None  # átlagsebesség (B/s), a videók közti szünetekkel együtt
     errors: int = 0
     cancelled: bool = False
 
@@ -251,6 +271,7 @@ class Downloader:
         *,
         log: Callable[[str], None] = print,
         progress: Callable[[float, str], None] | None = None,
+        stats: Callable[[dict], None] | None = None,
         kind: str = "shorts",
         min_minutes: float = 0,
         include: str | list[str] | None = None,
@@ -291,7 +312,8 @@ class Downloader:
         self.template = template
         self.verbose = verbose
         self._cancelled = False
-        self._announced: set[str] = set()
+        self.stats = stats  # részletes haladás (sebesség, hátralévő idő, összmennyiség…) szótárként
+        self._reset_stats()
         self._active_min = 0  # másodperc; az éppen futó célra érvényes szűrő
         self._apply_words = False  # az éppen futó célra élnek-e a szószűrők
         self._summary = Summary()
@@ -367,10 +389,13 @@ class Downloader:
         reason = self._word_filter(info, info.get("title") or "", incomplete)
         if reason:
             return reason
-        if self.dry_run and not incomplete:
-            self._summary.would_download += 1
-            length = f" ({fmt_duration(duration)})" if duration else ""
-            self.log(f"✔ Letöltené: {title}{length}")
+        if not incomplete:
+            if self.dry_run:
+                self._summary.would_download += 1
+                length = f" ({fmt_duration(duration)})" if duration else ""
+                self.log(f"✔ Letöltené: {title}{length}")
+            else:
+                self._begin_video(info)  # innentől letöltésre kerül
         return None
 
     def _word_filter(self, info, title: str, incomplete: bool) -> str | None:
@@ -393,29 +418,127 @@ class Downloader:
             return f"Kihagyva (szűrő: egyik keresett szót sem tartalmazza): {title}"
         return None
 
+    # -- haladás és sebesség ----------------------------------------------
+    def _reset_stats(self) -> None:
+        self._count = 0  # az adott forrásból eddig elkezdett videók száma
+        self._vid_id: str | None = None
+        self._vid_title = ""
+        self._vid_done = 0  # a jelenlegi videó már kész adatfolyamainak bájtjai (kép, hang)
+        self._vid_expected = 0  # a videó becsült teljes mérete
+        self._vid_streams = 1
+        self._vid_streams_done = 0
+        self._vid_pct = 0.0
+        self._vid_t0 = time.monotonic()
+        self._cur_bytes = 0  # a most töltődő adatfolyam eddigi bájtjai
+        self._finished_bytes = 0  # a futás alatt kész adatfolyamok összes bájtja
+        self._t_first: float | None = None
+        self._peak = 0.0
+
+    def _fast_active(self) -> bool:
+        return self.multi_connection and find_aria2c() is not None
+
+    def _prefix(self) -> str:
+        if not self._count:
+            return ""
+        return f"[{self._count}/{self.limit}] " if self.limit else f"[{self._count}] "
+
+    def _session_bytes(self) -> int:
+        return self._finished_bytes + self._cur_bytes
+
+    def _session_avg(self) -> float | None:
+        if self._t_first is None:
+            return None
+        elapsed = time.monotonic() - self._t_first
+        return self._session_bytes() / elapsed if elapsed > 0.5 else None
+
+    def _emit(self, **fields) -> None:
+        if not self.stats:
+            return
+        data = {
+            "title": self._vid_title,
+            "index": self._count,
+            "limit": self.limit,
+            "session_bytes": self._session_bytes(),
+            "session_avg": self._session_avg(),
+            "peak": self._peak,
+        }
+        data.update(fields)
+        self.stats(data)
+
+    def _begin_video(self, info: dict) -> None:
+        """Egy videó letöltésének kezdete (többször hívható ugyanarra: csak az első számít)."""
+        vid = info.get("id") or info.get("title") or ""
+        if not vid or vid == self._vid_id:
+            return
+        self._vid_id = vid
+        self._vid_title = info.get("title") or vid
+        self._count += 1
+        self._vid_done = self._cur_bytes = 0
+        self._vid_streams_done = 0
+        self._vid_pct = 0.0
+        self._vid_t0 = time.monotonic()
+        if self._t_first is None:
+            self._t_first = self._vid_t0
+        fmts = info.get("requested_formats") or [info]
+        self._vid_streams = max(1, len(fmts))
+        self._vid_expected = sum((f.get("filesize") or f.get("filesize_approx") or 0) for f in fmts)
+        self.log(f"⬇ {self._prefix()}{self._vid_title}")
+        fast = self._fast_active()
+        text = "letöltés folyamatban (gyors mód: a százalék a végén frissül)…" if fast else "indul…"
+        self.progress(0, f"{self._prefix()}{self._vid_title[:60]} – {text}")
+        self._emit(phase="starting", indeterminate=fast, percent=0, speed=None, eta=None,
+                   done=0, total=self._vid_expected or None)
+
     def _on_progress(self, d: dict) -> None:
         if self._cancelled:
             raise DownloadCancelled()
         info = d.get("info_dict") or {}
-        title = info.get("title") or ""
-        key = info.get("id") or title
-        if key and key not in self._announced:
-            self._announced.add(key)
-            res = info.get("resolution") or ""
-            n = len(self._announced)
-            counter = f"[{n}/{self.limit}] " if self.limit else f"[{n}] "
-            self.log(f"⬇ {counter}{title}" + (f" ({res})" if res else ""))
-        n = len(self._announced)
-        prefix = (f"[{n}/{self.limit}] " if self.limit else f"[{n}] ") if n else ""
+        self._begin_video(info)  # a szűrő már meghívhatta; ilyenkor nem csinál semmit
+        title = self._vid_title
+        prefix = self._prefix()
+
         if d["status"] == "downloading":
-            done = d.get("downloaded_bytes") or 0
-            size = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
-            pct = 100 * done / size if size else 0
+            stream_done = d.get("downloaded_bytes") or 0
+            stream_total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+            self._cur_bytes = stream_done
+            done = self._vid_done + stream_done
+            total = max(self._vid_expected, self._vid_done + stream_total, done)
+            # a százalék ne ugorjon vissza, amikor a képfolyam után a hang kezdődik
+            self._vid_pct = max(self._vid_pct, 100 * done / total if total else 0)
             speed = d.get("speed")
-            speed_txt = f" – {speed / 1_048_576:.1f} MB/s" if speed else ""
-            self.progress(pct, f"{prefix}{title[:60]} – {pct:.0f}%{speed_txt}")
+            stream_elapsed = d.get("elapsed")
+            if stream_elapsed is not None and stream_elapsed < 1.5:
+                speed = None  # az első másodpercek becslése megbízhatatlan (indulási löket), ne torzítsa a csúcsot
+            eta = (total - done) / speed if speed and total else d.get("eta")
+            self._peak = max(self._peak, speed or 0)
+            parts = [f"{self._vid_pct:.0f}%", f"{fmt_size(done)} / {fmt_size(total)}"]
+            if speed:
+                parts.append(fmt_speed(speed))
+            if eta is not None:
+                parts.append(f"hátra {fmt_duration(eta)}")
+            self.progress(self._vid_pct, f"{prefix}{title[:50]} – " + " · ".join(parts))
+            self._emit(phase="downloading", indeterminate=False, percent=self._vid_pct,
+                       speed=speed, eta=eta, done=done, total=total)
+
         elif d["status"] == "finished":
-            self.progress(100, f"{prefix}{title[:60]} – feldolgozás…")
+            size = d.get("total_bytes") or d.get("downloaded_bytes") or 0
+            self._vid_done += size
+            self._finished_bytes += size
+            self._cur_bytes = 0
+            self._vid_streams_done += 1
+            if self._vid_streams_done >= self._vid_streams:  # kép és hang is megvan
+                elapsed = time.monotonic() - self._vid_t0
+                video_avg = self._vid_done / elapsed if elapsed > 0.5 else None
+                res = info.get("resolution") or ""
+                detail = ", ".join(x for x in (res, fmt_size(self._vid_done), fmt_speed(video_avg) if video_avg else "") if x)
+                self.log(f"   ↳ {detail}")
+                self.progress(100, f"{prefix}{title[:50]} – feldolgozás…")
+                self._emit(phase="finished", indeterminate=False, percent=100, speed=None, eta=None,
+                           done=self._vid_done, total=self._vid_done, video_size=self._vid_done,
+                           video_avg=video_avg)
+            else:
+                self._emit(phase="downloading", indeterminate=self._fast_active(), percent=self._vid_pct,
+                           speed=None, eta=None, done=self._vid_done, total=self._vid_expected or None)
 
     def _on_done(self, path: str, summary: Summary) -> None:
         summary.downloaded.append(path)
@@ -430,7 +553,7 @@ class Downloader:
         self._active_min = int(self.min_minutes * 60) if target.apply_filters else 0
         self._apply_words = target.apply_filters
         self._summary = summary
-        self._announced = set()
+        self._count, self._vid_id = 0, None  # az új forrásnál újraindul a számláló
         extra = f", legalább {self.min_minutes:g} perces" if self._active_min else ""
         self.log(f"▶ {target.folder}{extra}: {target.url}")
         if self._apply_words and self.include:
@@ -459,6 +582,7 @@ class Downloader:
         summary = Summary()
         if not items:
             raise ValueError("Nincs megadva link.")
+        self._reset_stats()
         self.out_dir.mkdir(parents=True, exist_ok=True)
         if not find_ffmpeg():
             self.log("⚠ Nincs ffmpeg: a legjobb minőség (külön videó+hang) nem fűzhető össze, "
@@ -499,6 +623,10 @@ class Downloader:
         if self.include or self.exclude:
             parts.append(f"{summary.filtered} a szűrő miatt kihagyva")
         parts.append(f"{summary.errors} hiba")
+        summary.bytes = self._finished_bytes
+        summary.avg_speed = self._session_avg()
+        if summary.bytes:
+            parts.append(f"összesen {fmt_size(summary.bytes)}, átlag {fmt_speed(summary.avg_speed)}")
         self.log(("Kész (csak listázás): " if self.dry_run else "Kész: ") + ", ".join(parts) + ".")
         return summary
 

@@ -47,6 +47,7 @@ class Job:
         self.pct = 0.0
         self.status = "Készen áll."
         self.result: dict | None = None
+        self.stats: dict | None = None  # a legutóbbi részletes haladás (sebesség, hátralévő idő…)
         self.downloader: Downloader | None = None
 
     def _log(self, run_id: int, msg: str) -> None:
@@ -59,6 +60,11 @@ class Job:
             if run_id == self.run_id:
                 self.pct, self.status = pct, text
 
+    def _stats(self, run_id: int, data: dict) -> None:
+        with self.lock:
+            if run_id == self.run_id:
+                self.stats = data
+
     def start(self, links: list[str], kwargs: dict) -> None:
         with self.lock:
             if self.running:
@@ -66,11 +72,12 @@ class Job:
             self.running = True
             self.run_id += 1
             rid = self.run_id
-            self.lines, self.pct, self.result = [], 0.0, None
+            self.lines, self.pct, self.result, self.stats = [], 0.0, None, None
             self.status = "Indul…"
             dl = Downloader(
                 log=lambda m: self._log(rid, m),
                 progress=lambda p, t: self._progress(rid, p, t),
+                stats=lambda s: self._stats(rid, s),
                 **kwargs,
             )
             self.downloader = dl
@@ -87,6 +94,8 @@ class Job:
                 "filtered": s.filtered,
                 "would_download": s.would_download,
                 "dry_run": dl.dry_run,
+                "bytes": s.bytes,
+                "avg_speed": s.avg_speed,
                 "errors": s.errors,
                 "cancelled": s.cancelled,
             }
@@ -118,6 +127,7 @@ class Job:
                 "next": len(self.lines),
                 "pct": round(self.pct, 1),
                 "status": self.status,
+                "stats": self.stats,
                 "result": self.result,
             }
 

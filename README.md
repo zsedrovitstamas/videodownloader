@@ -113,6 +113,15 @@ Három, egymástól független dolog számít:
 
 Videók egyszerre több szálon nem töltődnek: ez nem gyorsítana a kapcsolatonkénti korláton, és a YouTube könnyebben letilthat.
 
+### Haladás és sebesség követése
+
+* **Sáv és szöveg**: egy videó képfolyama és hangja közös százalékként jelenik meg (nem ugrik vissza, amikor a hang kezdődik), mellette a letöltött/teljes méret, a sebesség és a hátralévő idő.
+* **Böngészős oldal**: a sáv alatt öt szám látszik: sebesség most, átlag, csúcs, a videóból hátralévő idő és az összes letöltött adat. Alattuk egy élő sebesség-grafikon van az elmúlt ~1,5 percről (a skála a grafikon címében áll; ha föléje viszed az egeret, az adott pillanat sebességét mutatja). A szünetek (videók közt, kinyerés közben) üres szakaszként látszanak, nem nullaként.
+* **Napló**: minden videó után egy sor mutatja a felbontást, a méretet és a videó átlagsebességét (`↳ 1920x1080, 44,0 MB, 3,7 MB/s`), a végén pedig az összesítést (`összesen 1,2 GB, átlag 3,5 MB/s`). Ebből közvetlenül látod, hogy tényleg a legnagyobb felbontást kaptad-e.
+* **Az első másfél másodperc** sebességét nem számoljuk be: a yt-dlp induló becslése megbízhatatlan, és hamis csúcsot adna.
+* **Gyors módban (aria2c)** a külső letöltő nem ad élő adatot. Ilyenkor a sáv mozgó, és a százalék, a sebesség a videó végén frissül; a grafikon ilyenkor üres marad, és ezt ki is írja.
+* Az „átlag” a videók közti szüneteket is tartalmazza, ezért kisebb lehet, mint a „sebesség most”.
+
 ## Hibaelhárítás
 
 * **Alacsony felbontás / „Requested format is not available”**: nincs Deno/Node telepítve, vagy elavult a yt-dlp (indítsd újra a `start_web.bat`-ot).

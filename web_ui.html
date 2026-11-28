@@ -10,11 +10,13 @@
   :root {
     --bg: #f6f7f9; --card: #ffffff; --text: #1d2330; --muted: #5d6677; --line: #d9dde5;
     --accent: #c4312d; --accent-text: #ffffff; --ok: #1d7a46; --err: #b3261e; --log-bg: #0f131b; --log-text: #d7dce6;
+    --series: #2563eb; --grid: #e4e7ed;
   }
   @media (prefers-color-scheme: dark) {
     :root {
       --bg: #12151c; --card: #1b2029; --text: #e6e9ef; --muted: #98a1b3; --line: #323a49;
       --accent: #e5534b; --accent-text: #14161c; --ok: #55c283; --err: #ff8a80; --log-bg: #0b0e14; --log-text: #d7dce6;
+      --series: #7aa7ff; --grid: #2b3341;
     }
   }
   * { box-sizing: border-box; }
@@ -52,7 +54,20 @@
   button:disabled { opacity: .5; cursor: not-allowed; }
   .spacer { flex: 1; }
   progress { width: 100%; height: 10px; accent-color: var(--accent); }
-  #status { margin: 8px 0 0; min-height: 1.5em; }
+  #status { margin: 8px 0 0; min-height: 1.5em; overflow-wrap: anywhere; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin: 12px 0 0; }
+  .stat { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
+  .stat .k { display: block; color: var(--muted); font-size: .8rem; }
+  .stat .v { display: block; font-weight: 700; font-size: 1.1rem; font-variant-numeric: tabular-nums; }
+  .spark { margin: 12px 0 0; }
+  .spark-head { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; font-size: .85rem; color: var(--muted); }
+  .spark-head output { color: var(--text); font-variant-numeric: tabular-nums; }
+  #spark { display: block; width: 100%; height: 64px; margin-top: 4px; touch-action: none; cursor: crosshair; }
+  #spark .base { stroke: var(--grid); stroke-width: 1; }
+  #spark .line { fill: none; stroke: var(--series); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+  #spark .cross { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; }
+  #spark .dot { fill: var(--series); stroke: var(--card); stroke-width: 2; }
+  .spark-note { color: var(--muted); font-size: .8rem; margin: 4px 0 0; }
   #error { color: var(--err); font-weight: 600; margin: 12px 0 0; }
   #summary { margin: 8px 0 0; font-weight: 600; }
   #log { background: var(--log-bg); color: var(--log-text); border-radius: 8px; padding: 12px; margin: 12px 0 0;
@@ -148,6 +163,25 @@
   <section class="card" aria-label="Haladás">
     <progress id="bar" max="100" value="0"></progress>
     <p id="status" aria-live="polite">Készen áll.</p>
+
+    <div class="stats" aria-label="Sebesség és mennyiség">
+      <div class="stat"><span class="k">Sebesség most</span><span class="v" id="st-speed">–</span></div>
+      <div class="stat"><span class="k">Átlag</span><span class="v" id="st-avg">–</span></div>
+      <div class="stat"><span class="k">Csúcs</span><span class="v" id="st-peak">–</span></div>
+      <div class="stat"><span class="k">Hátra (ez a videó)</span><span class="v" id="st-eta">–</span></div>
+      <div class="stat"><span class="k">Letöltve összesen</span><span class="v" id="st-total">–</span></div>
+    </div>
+
+    <figure class="spark">
+      <div class="spark-head">
+        <span id="spark-title">Sebesség az utolsó ~1,5 percben</span>
+        <output id="spark-readout" for="spark">–</output>
+      </div>
+      <svg id="spark" viewBox="0 0 600 64" preserveAspectRatio="none" role="img"
+           aria-label="Letöltési sebesség az idő függvényében; a számok fent szövegesen is olvashatók"></svg>
+      <p class="spark-note" id="spark-note"></p>
+    </figure>
+
     <p id="summary" hidden></p>
     <div id="log" role="log" aria-label="Napló" tabindex="0"></div>
   </section>
@@ -215,11 +249,121 @@
     el.hidden = !msg;
   }
 
+  // -- számok és a sebesség-grafikon --
+  const nf = new Intl.NumberFormat('hu-HU', { maximumFractionDigits: 1, minimumFractionDigits: 1 });
+  function fmtSize(n) {
+    if (!n) return '–';
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let i = 0;
+    while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+    return (i === 0 ? Math.round(n) : nf.format(n)) + ' ' + units[i];
+  }
+  const fmtSpeed = (v) => (v ? fmtSize(v) + '/s' : '–');
+  function fmtDur(sec) {
+    if (sec === null || sec === undefined || !isFinite(sec)) return '–';
+    sec = Math.max(0, Math.round(sec));
+    const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+    const two = (x) => String(x).padStart(2, '0');
+    return h ? h + ':' + two(m) + ':' + two(s) : m + ':' + two(s);
+  }
+
+  const WINDOW_MS = 90000, W = 600, H = 64, TOP = 4, BASE = 62;
+  let samples = [];   // { t: ms, v: bájt/mp vagy null }
+  const SVGNS = 'http://www.w3.org/2000/svg';
+  const svgEl = (name, attrs) => {
+    const el = document.createElementNS(SVGNS, name);
+    Object.keys(attrs).forEach((k) => el.setAttribute(k, attrs[k]));
+    return el;
+  };
+
+  function geometry() {
+    const vals = samples.filter((p) => p.v).map((p) => p.v);
+    const ymax = vals.length ? Math.max(...vals) * 1.1 : 1;
+    const tLast = samples.length ? samples[samples.length - 1].t : Date.now();
+    const tStart = samples.length ? samples[0].t : tLast;
+    // balról nő: az első 15 mp-ben a vonal kitölti a tengelyt, 90 mp után csúszik az ablak
+    const span = Math.max(15000, tLast - tStart);
+    const x = (t) => ((t - tStart) / span) * W;
+    const y = (v) => BASE - (v / ymax) * (BASE - TOP);
+    return { x, y, tLast, ymax: vals.length ? ymax : 0 };
+  }
+
+  function drawSpark(hoverIdx) {
+    const svg = $('spark');
+    svg.textContent = '';
+    svg.appendChild(svgEl('line', { class: 'base', x1: 0, x2: W, y1: BASE, y2: BASE, 'vector-effect': 'non-scaling-stroke' }));
+    const { x, y, ymax } = geometry();
+    $('spark-title').textContent = ymax ? 'Sebesség, skála 0 – ' + fmtSpeed(ymax) : 'Sebesség az utolsó ~1,5 percben';
+    // a szüneteket (nincs sebesség) üres szakaszként hagyjuk, nem nullának rajzoljuk
+    let seg = [];
+    const flush = () => {
+      if (seg.length === 1) seg.push([seg[0][0] + 1.5, seg[0][1]]);
+      if (seg.length > 1) {
+        svg.appendChild(svgEl('polyline', { class: 'line', points: seg.map((p) => p.join(',')).join(' '), 'vector-effect': 'non-scaling-stroke' }));
+      }
+      seg = [];
+    };
+    samples.forEach((p) => { if (p.v) seg.push([x(p.t).toFixed(1), y(p.v).toFixed(1)]); else flush(); });
+    flush();
+    if (hoverIdx !== undefined && samples[hoverIdx]) {
+      const p = samples[hoverIdx], px = x(p.t);
+      svg.appendChild(svgEl('line', { class: 'cross', x1: px, x2: px, y1: 0, y2: BASE, 'vector-effect': 'non-scaling-stroke' }));
+    }
+  }
+
+  function sparkNote(stats, running) {
+    const hasSpeed = samples.some((p) => p.v);
+    let note = '';
+    if (running && stats && stats.indeterminate) {
+      note = 'Gyors módban (aria2c) a program nem kap élő sebességet; a videónkénti átlag a naplóban látszik.';
+    } else if (!hasSpeed && !running) {
+      note = 'A grafikon letöltés közben töltődik fel.';
+    }
+    $('spark-note').textContent = note;
+  }
+
+  function pushSample(v) {
+    const now = Date.now();
+    samples.push({ t: now, v: v || null });
+    while (samples.length && now - samples[0].t > WINDOW_MS) samples.shift();
+  }
+
+  function sparkHover(ev) {
+    if (!samples.length) return;
+    const rect = $('spark').getBoundingClientRect();
+    const px = ((ev.clientX - rect.left) / rect.width) * W;
+    const { x } = geometry();
+    let best = 0, bestD = Infinity;
+    samples.forEach((p, i) => { const d = Math.abs(x(p.t) - px); if (d < bestD) { bestD = d; best = i; } });
+    const p = samples[best], ago = Math.round((samples[samples.length - 1].t - p.t) / 1000);
+    $('spark-readout').textContent = (p.v ? fmtSpeed(p.v) : 'szünet') + ' · ' + (ago ? ago + ' mp-cel ezelőtt' : 'most');
+    drawSpark(best);
+  }
+  function sparkLeave() { drawSpark(); renderReadout(lastStats); }
+
+  let lastStats = null;
+  function renderReadout(st) {
+    $('spark-readout').textContent = st && st.speed ? 'most ' + fmtSpeed(st.speed) : '–';
+  }
+
+  function renderStats(st, running) {
+    lastStats = st;
+    $('st-speed').textContent = st && running ? fmtSpeed(st.speed) : '–';
+    $('st-avg').textContent = st ? fmtSpeed(st.session_avg) : '–';
+    $('st-peak').textContent = st ? fmtSpeed(st.peak) : '–';
+    $('st-eta').textContent = st && running && st.phase === 'downloading' ? fmtDur(st.eta) : '–';
+    $('st-total').textContent = st ? fmtSize(st.session_bytes) : '–';
+    renderReadout(st);
+    const bar = $('bar');
+    if (running && st && st.indeterminate) bar.removeAttribute('value');   // mozgó sáv: nincs élő százalék
+    sparkNote(st, running);
+  }
+
   // -- állapot lekérdezése --
   let since = 0, run = -1, wasRunning = false, timer = null;
 
   function render(s) {
-    if (s.run !== run) { $('log').textContent = ''; run = s.run; since = 0; }
+    if (s.run !== run) { $('log').textContent = ''; run = s.run; since = 0; samples = []; }
     if (s.lines.length) {
       const log = $('log');
       const stick = log.scrollTop + log.clientHeight >= log.scrollHeight - 40;
@@ -227,8 +371,11 @@
       if (stick) log.scrollTop = log.scrollHeight;
     }
     since = s.next;
-    $('bar').value = s.pct;
+    $('bar').value = s.pct;   // indeterminate esetén a renderStats veszi le újra az értéket
     $('status').textContent = s.status;
+    if (s.running) pushSample(s.stats && s.stats.phase === 'downloading' ? s.stats.speed : null);
+    renderStats(s.stats, s.running);
+    drawSpark();
     $('start').disabled = s.running;
     $('stop').disabled = !s.running;
     const sum = $('summary');
@@ -237,7 +384,9 @@
       sum.textContent = (r.dry_run ? 'Csak listázás: ' + r.would_download + ' videót töltene le, '
                                    : r.downloaded + ' új videó, ')
         + r.skipped + ' már megvolt, ' + r.too_short + ' túl rövid, '
-        + r.filtered + ' a szűrő miatt kihagyva, ' + r.errors + ' hiba' + (r.cancelled ? ' (megszakítva)' : '');
+        + r.filtered + ' a szűrő miatt kihagyva, ' + r.errors + ' hiba'
+        + (r.bytes ? ' · összesen ' + fmtSize(r.bytes) + ', átlag ' + fmtSpeed(r.avg_speed) : '')
+        + (r.cancelled ? ' (megszakítva)' : '');
       sum.hidden = false;
     } else {
       sum.hidden = true;
@@ -279,8 +428,12 @@
   document.querySelectorAll('input[name=kind]').forEach((r) => r.addEventListener('change', () => { syncMin(); save(); }));
   [...FIELDS, ...CHECKS].forEach((k) => $(k).addEventListener('change', save));
 
+  $('spark').addEventListener('pointermove', sparkHover);
+  $('spark').addEventListener('pointerleave', sparkLeave);
+
   restore();
   syncMin();
+  drawSpark();
   poll();
 })();
 </script>
