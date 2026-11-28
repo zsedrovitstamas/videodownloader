@@ -817,10 +817,12 @@ class Downloader:
             self._vid_pct = max(self._vid_pct, 100 * done / total if total else 0)
             speed = d.get("speed")
             stream_elapsed = d.get("elapsed")
-            if stream_elapsed is not None and stream_elapsed < 1.5:
-                speed = None  # az első másodpercek becslése megbízhatatlan (indulási löket), ne torzítsa a csúcsot
+            # az első másfél másodperc becslése megbízhatatlan (indulási löket): megjelenítjük, de a csúcsba és az
+            # ábra skálájába nem számít bele (különben a rövid/gyors letöltések sebessége teljesen eltűnne)
+            early = stream_elapsed is not None and stream_elapsed < 1.5
             eta = (total - done) / speed if speed and total else d.get("eta")
-            self._peak = max(self._peak, speed or 0)
+            if speed and not early:
+                self._peak = max(self._peak, speed)
             parts = [f"{self._vid_pct:.0f}%", f"{fmt_size(done)} / {fmt_size(total)}"]
             if speed:
                 parts.append(fmt_speed(speed))
@@ -828,7 +830,7 @@ class Downloader:
                 parts.append(f"hátra {fmt_duration(eta)}")
             self.progress(self._vid_pct, f"{prefix}{title[:50]} – " + " · ".join(parts))
             self._emit(phase="downloading", indeterminate=False, percent=self._vid_pct,
-                       speed=speed, eta=eta, done=done, total=total)
+                       speed=speed, early=early, eta=eta, done=done, total=total)
 
         elif d["status"] == "finished":
             size = d.get("total_bytes") or d.get("downloaded_bytes") or 0
@@ -839,6 +841,8 @@ class Downloader:
             if self._vid_streams_done >= self._vid_streams:  # kép és hang is megvan
                 elapsed = time.monotonic() - self._vid_t0
                 video_avg = self._vid_done / elapsed if elapsed > 0.5 else None
+                if video_avg:  # a rövid letöltéseknél (nincs 1,5 mp feletti mérés) ez adja a csúcsot
+                    self._peak = max(self._peak, video_avg)
                 res = info.get("resolution") or ""
                 detail = ", ".join(x for x in (res, fmt_size(self._vid_done), fmt_speed(video_avg) if video_avg else "") if x)
                 self.log(f"   ↳ {detail}")

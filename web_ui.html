@@ -211,7 +211,7 @@
     <p id="status" aria-live="polite">Készen áll.</p>
 
     <div class="stats" aria-label="Sebesség és mennyiség">
-      <div class="stat"><span class="k">Sebesség most</span><span class="v" id="st-speed">–</span></div>
+      <div class="stat"><span class="k" id="st-speed-k">Sebesség most</span><span class="v" id="st-speed">–</span></div>
       <div class="stat"><span class="k">Átlag</span><span class="v" id="st-avg">–</span></div>
       <div class="stat"><span class="k">Csúcs</span><span class="v" id="st-peak">–</span></div>
       <div class="stat"><span class="k">Hátra (ez a videó)</span><span class="v" id="st-eta">–</span></div>
@@ -415,14 +415,17 @@
   };
 
   function geometry() {
-    const vals = samples.filter((p) => p.v).map((p) => p.v);
+    // az induló löketet (early) nem vesszük a skálába; ha csak ilyen minta van (rövid letöltés), az is megteszi
+    const all = samples.filter((p) => p.v);
+    const steady = all.filter((p) => !p.early);
+    const vals = (steady.length ? steady : all).map((p) => p.v);
     const ymax = vals.length ? Math.max(...vals) * 1.1 : 1;
     const tLast = samples.length ? samples[samples.length - 1].t : Date.now();
     const tStart = samples.length ? samples[0].t : tLast;
     // balról nő: az első 15 mp-ben a vonal kitölti a tengelyt, 90 mp után csúszik az ablak
     const span = Math.max(15000, tLast - tStart);
     const x = (t) => ((t - tStart) / span) * W;
-    const y = (v) => BASE - (v / ymax) * (BASE - TOP);
+    const y = (v) => BASE - (Math.min(v, ymax) / ymax) * (BASE - TOP);   // a skála fölé lógó löketet levágjuk
     return { x, y, tLast, ymax: vals.length ? ymax : 0 };
   }
 
@@ -460,9 +463,9 @@
     $('spark-note').textContent = note;
   }
 
-  function pushSample(v) {
+  function pushSample(v, early) {
     const now = Date.now();
-    samples.push({ t: now, v: v || null });
+    samples.push({ t: now, v: v || null, early: !!early });
     while (samples.length && now - samples[0].t > WINDOW_MS) samples.shift();
   }
 
@@ -486,7 +489,10 @@
 
   function renderStats(st, running) {
     lastStats = st;
-    $('st-speed').textContent = st && running ? fmtSpeed(st.speed) : '–';
+    // egy videó végén (a következő indulásáig) annak átlagát mutatjuk: rövid letöltésnél ez a valódi érték
+    const fin = !!(st && running && st.phase === 'finished' && st.video_avg);
+    $('st-speed-k').textContent = fin ? 'Előző videó átlaga' : 'Sebesség most';
+    $('st-speed').textContent = st && running ? fmtSpeed(fin ? st.video_avg : st.speed) : '–';
     $('st-avg').textContent = st ? fmtSpeed(st.session_avg) : '–';
     $('st-peak').textContent = st ? fmtSpeed(st.peak) : '–';
     $('st-eta').textContent = st && running && st.phase === 'downloading' ? fmtDur(st.eta) : '–';
@@ -498,10 +504,10 @@
   }
 
   // -- állapot lekérdezése --
-  let since = 0, run = -1, wasRunning = false, timer = null;
+  let since = 0, run = -1, wasRunning = false, timer = null, lastFin = null;
 
   function render(s) {
-    if (s.run !== run) { $('log').textContent = ''; run = s.run; since = 0; samples = []; }
+    if (s.run !== run) { $('log').textContent = ''; run = s.run; since = 0; samples = []; lastFin = null; }
     if (s.lines.length) {
       const log = $('log');
       const stick = log.scrollTop + log.clientHeight >= log.scrollHeight - 40;
@@ -511,7 +517,18 @@
     since = s.next;
     $('bar').value = s.pct;   // indeterminate esetén a renderStats veszi le újra az értéket
     $('status').textContent = s.status;
-    if (s.running) pushSample(s.stats && s.stats.phase === 'downloading' ? s.stats.speed : null);
+    if (s.running) {
+      const st = s.stats;
+      if (st && st.phase === 'downloading') {
+        pushSample(st.speed, st.early);
+      } else if (st && st.phase === 'finished' && st.video_avg) {
+        // egy kész videó átlaga egyszer kerül az ábrára (rövid letöltésnél ez az egyetlen megbízható pont)
+        const key = st.index + ':' + st.video_size;
+        if (key !== lastFin) { lastFin = key; pushSample(st.video_avg, false); } else { pushSample(null, false); }
+      } else {
+        pushSample(null, false);
+      }
+    }
     renderStats(s.stats, s.running);
     drawSpark();
     $('start').disabled = s.running;

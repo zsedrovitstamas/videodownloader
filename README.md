@@ -151,7 +151,8 @@ Videók egyszerre több szálon nem töltődnek: ez nem gyorsítana a kapcsolato
 * **Sáv és szöveg**: egy videó képfolyama és hangja közös százalékként jelenik meg (nem ugrik vissza, amikor a hang kezdődik), mellette a letöltött/teljes méret, a sebesség és a hátralévő idő.
 * **Böngészős oldal**: a sáv alatt öt szám látszik: sebesség most, átlag, csúcs, a videóból hátralévő idő és az összes letöltött adat. Alattuk egy élő sebesség-grafikon van az elmúlt ~1,5 percről (a skála a grafikon címében áll; ha föléje viszed az egeret, az adott pillanat sebességét mutatja). A szünetek (videók közt, kinyerés közben) üres szakaszként látszanak, nem nullaként.
 * **Napló**: minden videó után egy sor mutatja a felbontást, a méretet és a videó átlagsebességét (`↳ 1920x1080, 44,0 MB, 3,7 MB/s`), a végén pedig az összesítést (`összesen 1,2 GB, átlag 3,5 MB/s`). Ebből közvetlenül látod, hogy tényleg a legnagyobb felbontást kaptad-e.
-* **Az első másfél másodperc** sebességét nem számoljuk be: a yt-dlp induló becslése megbízhatatlan, és hamis csúcsot adna.
+* **Az első másfél másodperc** sebességét megjelenítjük, de a **csúcsba és az ábra skálájába nem számít bele**: a yt-dlp induló becslése megbízhatatlan, és hamis csúcsot adna. Rövid, gyors letöltésnél (pl. Shortok) a csúcsot és az ábra pontját a videó **átlagsebessége** adja: a videó végén a „Sebesség most” helyén „Előző videó átlaga” áll, és az ábrán videónként egy szakasz jelenik meg.
+* **Ha nem látsz sebességet és ábrát**, nézd meg, hogy a **Sebesség** blokkban nincs-e bejelölve a **Gyors mód (aria2c)**: az oldal megjegyzi a beállításaidat, és ez a mód nem ad élő adatot (lásd lent).
 * **Gyors módban (aria2c)** a külső letöltő nem ad élő adatot. Ilyenkor a sáv mozgó, és a százalék, a sebesség a videó végén frissül; a grafikon ilyenkor üres marad, és ezt ki is írja.
 * Az „átlag” a videók közti szüneteket is tartalmazza, ezért kisebb lehet, mint a „sebesség most”.
 
