@@ -174,6 +174,10 @@
           <p class="hint">Ha a YouTube „rate limitet” jelez, a program ennyit vár, majd újrapróbálja; minden újabb várakozás kétszer hosszabb (15, 30, 60, 60 perc), legfeljebb 4-szer. 0 = nem vár, hanem leáll.</p>
         </div>
       </div>
+      <div class="checks">
+        <label><input id="openBrowser" type="checkbox"> Rate limit esetén nyissa meg az elbukott videót a böngészőben</label>
+      </div>
+      <p class="hint">Megnézel a megnyitott videóból pár reklámot, utána a <b>Folytatás most</b> gombbal azonnal folytathatod. Ha nem nyomod meg, a program kivárja a fenti időt. Nem automatizálja a nézést: a megnyitás és a nézés a te dolgod.</p>
       <p class="hint">Az <code>aria2c</code>-t külön kell telepíteni (Windows: <code>winget install aria2.aria2</code>, utána indítsd újra a letöltőt). Ha nincs telepítve, a program szól, és a normál letöltővel megy tovább. Gyors módban a haladásjelző egy videón belül nem frissül.</p>
     </details>
 
@@ -207,6 +211,7 @@
     <div class="actions">
       <button id="start" class="primary" type="button">Letöltés indítása</button>
       <button id="stop" type="button" disabled>Megszakítás</button>
+      <button id="skip" type="button" disabled hidden>Folytatás most</button>
       <span class="spacer"></span>
       <button id="open" type="button">Mappa megnyitása</button>
     </div>
@@ -246,7 +251,7 @@
   const TOKEN = document.querySelector('meta[name=token]').content;
   const DEFAULT_DIR = document.querySelector('meta[name=default-dir]').content;
   const FIELDS = ['links', 'minMinutes', 'limit', 'outDir', 'include', 'exclude', 'fragments', 'rateWait', 'cookiesFile', 'browser'];
-  const CHECKS = ['compat', 'searchMeta', 'dryRun', 'fast', 'playlists', 'retryUnavailable'];
+  const CHECKS = ['compat', 'searchMeta', 'dryRun', 'fast', 'playlists', 'retryUnavailable', 'openBrowser'];
 
   async function api(path, body) {
     const opt = body === undefined
@@ -269,6 +274,7 @@
     include: $('include').value,
     exclude: $('exclude').value,
     compat: $('compat').checked,
+    openBrowser: $('openBrowser').checked,
     browser: $('browser').value,
     cookiesFile: $('cookiesFile').value.trim(),
     searchMeta: $('searchMeta').checked,
@@ -512,6 +518,18 @@
   }
 
   // -- állapot lekérdezése --
+  const BASE_TITLE = document.title;
+  let wasWaiting = false;
+  function beep() {   // rövid hangjelzés: a Start gomb kattintása után a böngésző engedi
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.connect(g); g.connect(ctx.destination);
+      o.frequency.value = 880; g.gain.value = 0.15;
+      o.start(); o.stop(ctx.currentTime + 0.35);
+      o.onended = () => ctx.close();
+    } catch (e) { /* hang nélkül is működik */ }
+  }
   let since = 0, run = -1, wasRunning = false, timer = null, lastFin = null;
 
   function render(s) {
@@ -540,6 +558,12 @@
     renderStats(s.stats, s.running);
     drawSpark();
     $('start').disabled = s.running;
+    const waiting = !!(s.running && s.stats && s.stats.phase === 'waiting');
+    $('skip').hidden = !waiting;
+    $('skip').disabled = !waiting;
+    if (waiting && !wasWaiting) beep();
+    wasWaiting = waiting;
+    document.title = waiting ? '⏳ Rate limit – várakozás · ' + BASE_TITLE : BASE_TITLE;
     $('stop').disabled = !s.running;
     const sum = $('summary');
     if (s.result && !s.running) {
@@ -588,6 +612,10 @@
   });
   $('stop').addEventListener('click', async () => {
     try { await api('/api/cancel', {}); } catch (e) { showError(e.message); }
+  });
+  $('skip').addEventListener('click', async () => {
+    $('skip').disabled = true;
+    try { await api('/api/skip-wait', {}); } catch (e) { showError(e.message); }
   });
   $('open').addEventListener('click', async () => {
     showError('');

@@ -17,8 +17,10 @@ import argparse
 import re
 import shutil
 import sys
+import threading
 import time
 import unicodedata
+import webbrowser
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -572,6 +574,8 @@ class Downloader:
         retry_unavailable: bool = False,
         rate_wait_minutes: float = 15,
         save_log: bool = True,
+        open_browser: bool = False,
+        on_rate_wait: Callable[[], None] | None = None,
     ):
         if kind not in KINDS:
             raise ValueError(f"Ismeretlen típus: {kind}")
@@ -579,6 +583,13 @@ class Downloader:
         self._log_cb = log
         self._user_log = self._tee_log  # a sorok a megadott kimenetre és (ha be van kapcsolva) a naplófájlba mennek
         self.save_log = save_log
+        # Rate limit várakozásnál megnyitja az elbukott videót a böngészőben (a felhasználó megnézi), és a
+        # skip_wait() hívásra azonnal folytatja; különben kivárja az időt.
+        self.open_browser = open_browser
+        self.on_rate_wait = on_rate_wait
+        self.wait_hint = ""  # a felületek ide írják, hogyan lehet azonnal folytatni
+        self._skip_wait = threading.Event()
+        self._last_rl_vid: str | None = None
         self._log_file = None
         self.log_path: Path | None = None  # az utolsó futás naplófájlja
         self._logger: _Logger | None = None  # az éppen futó forrás naplózója (a felgyűlt „kihagyva” sorokhoz)
@@ -855,7 +866,12 @@ class Downloader:
             self._stale = True
 
     # -- rate limit és átmeneti hibák ---------------------------------------------
+    def skip_wait(self) -> None:
+        """A rate limit miatti várakozás azonnali befejezése (ha éppen nem vár, nincs hatása)."""
+        self._skip_wait.set()
+
     def _on_rate_limit(self, vid: str) -> None:
+        self._last_rl_vid = vid
         self._failed_ids.add(vid)
         self._transient_ids.add(vid)
         self._rl_streak += 1
@@ -869,8 +885,9 @@ class Downloader:
     def _on_video_failed(self, vid: str) -> None:
         self._failed_ids.add(vid)
 
-    def _sleep_cancelable(self, seconds: float, on_tick: Callable[[float], None] | None = None) -> bool:
-        """Megszakítható várakozás; False, ha közben megszakították."""
+    def _sleep_cancelable(self, seconds: float, on_tick: Callable[[float], None] | None = None,
+                          skippable: bool = False) -> bool:
+        """Megszakítható várakozás; False, ha közben megszakították. Skippable esetén a skip_wait() lerövidíti."""
         end = time.monotonic() + seconds
         last_tick = -1e9
         while True:
@@ -880,6 +897,8 @@ class Downloader:
                 return True
             if self._cancelled:
                 return False
+            if skippable and self._skip_wait.is_set():
+                return True
             if on_tick and now - last_tick >= 5:
                 on_tick(left)
                 last_tick = now
@@ -904,10 +923,29 @@ class Downloader:
             self._emit(phase="waiting", indeterminate=True, percent=100 * (1 - left / seconds), speed=None,
                        eta=left, done=0, total=None)
 
+        self._skip_wait.clear()  # korábbi, elkésett gombnyomás ne számítson
+        if self.wait_hint:
+            self.log(f"ℹ Ha közben megnézted a videót a böngészőben, a várakozás lerövidíthető: {self.wait_hint}.")
+        if self.open_browser and self._last_rl_vid:
+            url = self._vid_urls.get(self._last_rl_vid) or f"https://www.youtube.com/watch?v={self._last_rl_vid}"
+            try:
+                webbrowser.open(url)
+                self.log(f"🌐 Megnyitottam a böngészőben: {url} – nézz meg pár reklámot, utána folytathatod.")
+            except Exception:  # böngésző nélküli környezet: a várakozás ettől még működik
+                self.log(f"ℹ A böngészőt nem sikerült megnyitni; nyisd meg kézzel: {url}")
+        if self.on_rate_wait:
+            try:
+                self.on_rate_wait()
+            except Exception:
+                pass
         tick(seconds)
-        if not self._sleep_cancelable(seconds, tick):
+        if not self._sleep_cancelable(seconds, tick, skippable=True):
             return False
-        self.log("▶ A várakozás letelt, folytatom.")
+        if self._skip_wait.is_set():
+            self._skip_wait.clear()
+            self.log("▶ Folytatom a várakozás letelte előtt (kérésre).")
+        else:
+            self.log("▶ A várakozás letelt, folytatom.")
         return True
 
     # -- helyi fájlhiba: egyesével tölt, és újrapróbálja a hibás videót ---------------
@@ -1384,6 +1422,9 @@ def build_parser(default_kind: str = "shorts") -> argparse.ArgumentParser:
                     help="ha a YouTube rate limitet jelez, ennyi percet vár, majd újrapróbálja; minden újabb "
                          "várakozás dupla hosszú (15, 30, 60, 60 perc), legfeljebb 4-szer (alapból: %(default)s; "
                          "0 = nem vár, leáll)")
+    ap.add_argument("--open-browser", action="store_true",
+                    help="rate limit várakozásnál nyissa meg az elbukott videót a böngészőben (nézz meg pár reklámot); "
+                         "Enterrel azonnal folytatható")
     ap.add_argument("--cookies-from-browser", metavar="BÖNGÉSZŐ", help="pl. edge, chrome, firefox")
     ap.add_argument("--cookies", metavar="FÁJL", help="cookies.txt (Netscape formátum)")
     ap.add_argument("--template", default=DEFAULT_TEMPLATE,
@@ -1416,8 +1457,21 @@ def main(argv: list[str] | None = None, default_kind: str = "shorts") -> int:
         template=args.template,
         rate_wait_minutes=args.rate_limit_wait,
         save_log=not args.no_log_file,
+        open_browser=args.open_browser,
+        on_rate_wait=lambda: print("\a", end="", flush=True),  # hangjelzés
         verbose=args.verbose,
     )
+    if sys.stdin is not None and sys.stdin.isatty():
+        dl.wait_hint = "nyomj Entert"
+
+        def _enter_listener() -> None:
+            try:
+                for _ in sys.stdin:
+                    dl.skip_wait()
+            except (OSError, ValueError):
+                pass
+
+        threading.Thread(target=_enter_listener, daemon=True).start()
     try:
         summary = dl.run(args.urls)
     except KeyboardInterrupt:

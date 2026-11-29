@@ -109,6 +109,7 @@ python shorts_downloader.py link1 link2 link3 -o D:\Videok
 | `--cookies FÁJL` | cookies.txt (Netscape formátum); elsőbbséget élvez |
 | `--with-playlists` | csatorna főoldalánál a lejátszási listákat (`…/playlists`) is végigjárja |
 | `--rate-limit-wait PERC` | rate limit esetén ennyit vár, majd újrapróbálja (alapból 15; a további várakozások dupla hosszúak; 0 = nem vár, leáll) |
+| `--open-browser` | rate limit várakozásnál megnyitja az elbukott videót a böngészőben (megnézel pár reklámot); Enterrel azonnal folytatható |
 | `--retry-unavailable` | a korábban elérhetetlennek jelölt videókat is újra megpróbálja |
 | `--no-log-file` | ne mentse a naplót fájlba |
 | `-v` | részletes napló |
@@ -193,6 +194,8 @@ Ha sok videót kérsz le, a YouTube átmenetileg korlátozhatja a kéréseket. E
 * a várakozás **15, 30, 60, 60 perc** (mindig a megelőző dupla, legfeljebb 60 perc), legfeljebb 4-szer; a hátralévő időt a napló és a „Hátra” mező mutatja, a **Leállítás** gombbal bármikor megszakítható;
 * ha a 4. várakozás után is korlátoz, **leáll** és szól, hogy várj még egy-két órát, majd indítsd újra;
 * egy-két elszórt jelzésnél nem vár hosszan: a forrás végén 60 mp múlva még kétszer újrapróbálja az elbukott videókat. Ami még így sem sikerült, az összesítésben „átmenetileg elbukott” (nem hiba), a következő futás újra megpróbálja.
+
+**Videó megnézése a várakozás alatt.** Tapasztalat szerint az is segíthet, ha ilyenkor megnyitsz egy videót a böngészőben, és megnézel pár reklámot. Ehhez kapcsold be a **Rate limit esetén nyissa meg az elbukott videót a böngészőben** jelölőnégyzetet (parancssorban `--open-browser`): a program megnyitja az elbukott videót az alapértelmezett böngésződben, hangjelzést ad, a lap címe pedig jelzi a várakozást. Miután megnézted, kattints a **Folytatás most** gombra (parancssorban nyomj Entert): a program azonnal újrakezdi a forrást, friss sütikkel. Ha nem nyomod meg, **kivárja a fenti időt** (15, 30, 60 perc…), és magától folytatja. A nézést a program nem automatizálja: a megnyitás és a nézés a te dolgod.
 
 A várakozás alapértéke (15 perc) a böngészős oldal **Sebesség** blokkjában (**Várakozás rate limit után**) vagy a `--rate-limit-wait PERC` kapcsolóval állítható; 0 esetén nem vár, hanem azonnal leáll. A 15–30–60 perces létra a yt-dlp saját tájékoztatásán alapul („akár egy órára korlátozhat”); hogy a YouTube valójában mennyi után enged vissza, az változó. Ha gyakran korlátoz, **kisebb adagokban dolgozz** (**Legfeljebb** mező), és bejelentkezett böngészővel inkább fiókot kímélj (lásd lent).
 

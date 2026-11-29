@@ -80,6 +80,7 @@ class Job:
                 stats=lambda s: self._stats(rid, s),
                 **kwargs,
             )
+            dl.wait_hint = "kattints a „Folytatás most” gombra"
             self.downloader = dl
         threading.Thread(target=self._work, args=(rid, dl, links), daemon=True).start()
 
@@ -118,6 +119,11 @@ class Job:
             if self.running and self.downloader:
                 self.downloader.cancel()
                 self.status = "Megszakítás…"
+
+    def skip_wait(self) -> None:
+        with self.lock:
+            if self.running and self.downloader:
+                self.downloader.skip_wait()
 
     def snapshot(self, since: int, run: int) -> dict:
         with self.lock:
@@ -207,6 +213,7 @@ def parse_config(data: dict) -> tuple[list[str], dict]:
         "dry_run": bool(data.get("dryRun")),
         "fragments": fragments,
         "rate_wait_minutes": rate_wait,
+        "open_browser": bool(data.get("openBrowser")),
         "multi_connection": bool(data.get("fast")),
         "include_playlists": bool(data.get("playlists")),
         "retry_unavailable": bool(data.get("retryUnavailable")),
@@ -332,6 +339,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(409, {"error": "Már fut egy letöltés."})
             else:
                 self._json(200, {"ok": True, "links": len(links)})
+        elif path == "/api/skip-wait":
+            job.skip_wait()
+            self._json(200, {"ok": True})
         elif path == "/api/cancel":
             job.cancel()
             self._json(200, {"ok": True})
