@@ -108,6 +108,7 @@ python shorts_downloader.py link1 link2 link3 -o D:\Videok
 | `--cookies-from-browser BÖNGÉSZŐ` | `edge`, `chrome` vagy `firefox` bejelentkezését használja |
 | `--cookies FÁJL` | cookies.txt (Netscape formátum); elsőbbséget élvez |
 | `--with-playlists` | csatorna főoldalánál a lejátszási listákat (`…/playlists`) is végigjárja |
+| `--rate-limit-wait PERC` | rate limit esetén ennyit vár, majd újrapróbálja (alapból 15; a további várakozások dupla hosszúak; 0 = nem vár, leáll) |
 | `--retry-unavailable` | a korábban elérhetetlennek jelölt videókat is újra megpróbálja |
 | `-v` | részletes napló |
 
@@ -182,6 +183,17 @@ Ha egy videót nem lehet letölteni, mert csak csatorna-tagoknak szól, prémium
 * A kihagyás a listázás szintjén történik, a videó adatait sem kérdezi le újra, így kevesebb kérés megy a YouTube felé.
 * Ha később tag leszel, vagy más lett a bejelentkezésed, használd az **Elérhetetlen videók újrapróbálása** jelölőnégyzetet (`--retry-unavailable`): ilyenkor újra megpróbálja őket, és amelyik most már megy, kikerül a listából.
 * Átmeneti hibák (bot-ellenőrzés, hálózati hiba, „próbáld újra később”) **nem** kerülnek a listára, azokat a következő futás újra megpróbálja.
+
+## Rate limit (a YouTube korlátoz)
+
+Ha sok videót kérsz le, a YouTube átmenetileg korlátozhatja a kéréseket. Ezt a program a napló szövegéből ismeri fel (angolul: *„This content isn't available, try again later”* / *„rate-limited by YouTube”*, magyar nyelvű válasznál: *„Ez a tartalom nem áll rendelkezésre, próbáld meg újra később”*), és **nem hibaként** számolja, a videót sem jegyzi fel véglegesen elérhetetlennek. Ilyenkor:
+
+* ha **3 videónál egymás után** jön a jelzés, **leáll a letöltéssel, vár, majd újrakezdi** az adott forrást (a letöltöttek kimaradnak, így ott folytatja, ahol abbahagyta);
+* a várakozás **15, 30, 60, 60 perc** (mindig a megelőző dupla, legfeljebb 60 perc), legfeljebb 4-szer; a hátralévő időt a napló és a „Hátra” mező mutatja, a **Leállítás** gombbal bármikor megszakítható;
+* ha a 4. várakozás után is korlátoz, **leáll** és szól, hogy várj még egy-két órát, majd indítsd újra;
+* egy-két elszórt jelzésnél nem vár hosszan: a forrás végén 60 mp múlva még kétszer újrapróbálja az elbukott videókat. Ami még így sem sikerült, az összesítésben „átmenetileg elbukott” (nem hiba), a következő futás újra megpróbálja.
+
+A várakozás alapértéke (15 perc) a böngészős oldal **Sebesség** blokkjában (**Várakozás rate limit után**) vagy a `--rate-limit-wait PERC` kapcsolóval állítható; 0 esetén nem vár, hanem azonnal leáll. A 15–30–60 perces létra a yt-dlp saját tájékoztatásán alapul („akár egy órára korlátozhat”); hogy a YouTube valójában mennyi után enged vissza, az változó. Ha gyakran korlátoz, **kisebb adagokban dolgozz** (**Legfeljebb** mező), és bejelentkezett böngészővel inkább fiókot kímélj (lásd lent).
 
 ## Hibaelhárítás
 

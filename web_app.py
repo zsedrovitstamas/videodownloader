@@ -98,6 +98,8 @@ class Job:
                 "avg_speed": s.avg_speed,
                 "unavailable": s.unavailable,
                 "known_unavailable": s.known_unavailable,
+                "rate_limited": s.rate_limited,
+                "unresolved": s.unresolved,
                 "errors": s.errors,
                 "cancelled": s.cancelled,
             }
@@ -172,6 +174,13 @@ def parse_config(data: dict) -> tuple[list[str], dict]:
     if not 1 <= fragments <= 16:
         raise ValueError("A párhuzamos darabok száma 1 és 16 között legyen.")
 
+    try:
+        rate_wait = float(15 if data.get("rateWait") in (None, "") else data.get("rateWait"))
+    except (TypeError, ValueError):
+        raise ValueError("A rate limit utáni várakozás percben megadott szám legyen.") from None
+    if not 0 <= rate_wait <= 120:
+        raise ValueError("A rate limit utáni várakozás 0 és 120 perc között legyen.")
+
     include = str(data.get("include") or "").strip()
     exclude = str(data.get("exclude") or "").strip()
     if len(include) > MAX_TERMS_LEN or len(exclude) > MAX_TERMS_LEN:
@@ -197,6 +206,7 @@ def parse_config(data: dict) -> tuple[list[str], dict]:
         "search_meta": bool(data.get("searchMeta")),
         "dry_run": bool(data.get("dryRun")),
         "fragments": fragments,
+        "rate_wait_minutes": rate_wait,
         "multi_connection": bool(data.get("fast")),
         "include_playlists": bool(data.get("playlists")),
         "retry_unavailable": bool(data.get("retryUnavailable")),

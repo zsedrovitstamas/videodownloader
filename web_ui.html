@@ -167,6 +167,13 @@
       <div class="checks">
         <label><input id="fast" type="checkbox"> Gyors mód (több kapcsolat fájlonként, aria2c)</label>
       </div>
+      <div class="row">
+        <div>
+          <label for="rateWait">Várakozás rate limit után (perc)</label>
+          <input id="rateWait" type="number" min="0" max="120" step="1" value="15" inputmode="decimal">
+          <p class="hint">Ha a YouTube „rate limitet” jelez, a program ennyit vár, majd újrapróbálja; minden újabb várakozás kétszer hosszabb (15, 30, 60, 60 perc), legfeljebb 4-szer. 0 = nem vár, hanem leáll.</p>
+        </div>
+      </div>
       <p class="hint">Az <code>aria2c</code>-t külön kell telepíteni (Windows: <code>winget install aria2.aria2</code>, utána indítsd újra a letöltőt). Ha nincs telepítve, a program szól, és a normál letöltővel megy tovább. Gyors módban a haladásjelző egy videón belül nem frissül.</p>
     </details>
 
@@ -238,7 +245,7 @@
   const $ = (id) => document.getElementById(id);
   const TOKEN = document.querySelector('meta[name=token]').content;
   const DEFAULT_DIR = document.querySelector('meta[name=default-dir]').content;
-  const FIELDS = ['links', 'minMinutes', 'limit', 'outDir', 'include', 'exclude', 'fragments', 'cookiesFile', 'browser'];
+  const FIELDS = ['links', 'minMinutes', 'limit', 'outDir', 'include', 'exclude', 'fragments', 'rateWait', 'cookiesFile', 'browser'];
   const CHECKS = ['compat', 'searchMeta', 'dryRun', 'fast', 'playlists', 'retryUnavailable'];
 
   async function api(path, body) {
@@ -267,6 +274,7 @@
     searchMeta: $('searchMeta').checked,
     dryRun: $('dryRun').checked,
     fragments: $('fragments').value,
+    rateWait: $('rateWait').value,
     fast: $('fast').checked,
     playlists: $('playlists').checked,
     retryUnavailable: $('retryUnavailable').checked,
@@ -495,7 +503,7 @@
     $('st-speed').textContent = st && running ? fmtSpeed(fin ? st.video_avg : st.speed) : '–';
     $('st-avg').textContent = st ? fmtSpeed(st.session_avg) : '–';
     $('st-peak').textContent = st ? fmtSpeed(st.peak) : '–';
-    $('st-eta').textContent = st && running && st.phase === 'downloading' ? fmtDur(st.eta) : '–';
+    $('st-eta').textContent = st && running && (st.phase === 'downloading' || st.phase === 'waiting') ? fmtDur(st.eta) : '–';
     $('st-total').textContent = st ? fmtSize(st.session_bytes) : '–';
     renderReadout(st);
     const bar = $('bar');
@@ -542,6 +550,8 @@
         + r.filtered + ' a szűrő miatt kihagyva, '
         + ((r.unavailable || r.known_unavailable)
             ? (r.unavailable || 0) + ' új + ' + (r.known_unavailable || 0) + ' korábbi elérhetetlen kihagyva, ' : '')
+        + ((r.rate_limited || r.unresolved)
+            ? (r.rate_limited || 0) + ' rate limit jelzés, ' + (r.unresolved || 0) + ' átmenetileg elbukott (futtasd újra később), ' : '')
         + r.errors + ' hiba'
         + (r.bytes ? ' · összesen ' + fmtSize(r.bytes) + ', átlag ' + fmtSpeed(r.avg_speed) : '')
         + (r.cancelled ? ' (megszakítva)' : '');

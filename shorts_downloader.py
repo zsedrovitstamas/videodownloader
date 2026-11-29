@@ -36,15 +36,33 @@ _COOKIES_INVALID = re.compile(r"cookies are no longer valid", re.I)
 _ERR_ID = re.compile(r"^\[[^\]]+\]\s+([^\s:]+):\s*(.*)$", re.S)  # "[youtube] ID: üzenet"
 
 # Tartósan nem letölthető videók: nem érdemes minden futásnál újra próbálni. (minta, magyar ok)
+# A magyar nyelvű fióknál a YouTube magyarul válaszol: az ismert magyar szövegeket is felismerjük.
 _UNAVAILABLE = [
     (re.compile(r"members[- ]only|channel.s members|join this channel", re.I), "csak csatorna-tagoknak"),
     (re.compile(r"premium|requires payment|purchase|\brent\b", re.I), "fizetős / prémium előfizetés kell"),
-    (re.compile(r"private video", re.I), "privát videó"),
+    (re.compile(r"private video|priv[aá]t vide[oó]", re.I), "privát videó"),
     (re.compile(r"not available in your country|blocked it in your country|"
                 r"has not made this video available in your country", re.I), "a te országodban nem érhető el"),
     (re.compile(r"video unavailable|has been removed|no longer available|been deleted|"
-                r"account .{0,60}terminated|does not exist|copyright", re.I), "törölt vagy elérhetetlen videó"),
+                r"account .{0,60}terminated|does not exist|copyright|"
+                r"a vide[oó] nem [aá]ll rendelkez[eé]sre", re.I), "törölt vagy elérhetetlen videó"),
 ]
+
+# Átmeneti jelzések (nem a videó hibája), angolul és magyarul:
+# * rate limit: a YouTube korlátozza a kéréseket (a yt-dlp szerint akár egy órára)
+#   "This content isn't available, try again later" / "Ez a tartalom nem áll rendelkezésre, próbáld meg újra később."
+# * "nincs letölthető formátum": gyakran ugyanennek a korlátozásnak a mellékhatása
+_RATE_LIMIT = re.compile(r"rate-limited by youtube|this content isn.t available, try again later|"
+                         r"pr[oó]b[aá]ld meg [uú]jra k[eé]s[oő]bb", re.I)
+_SOFT_FAIL = re.compile(r"requested format is not available|drm protected and only images", re.I)
+_NO_TAB = re.compile(r"does not have an? (\w+) tab", re.I)  # "This channel does not have a videos tab"
+
+# Zaj a naplóban: videónként többször is megjelenő, nem használható figyelmeztetések (részletes módban látszanak)
+_NOISE_WARN = re.compile(
+    r"formats have been skipped as they are (?:DRM protected|missing a URL)|"
+    r"drm protected and only images are available|"
+    r"Unsupported lockup view model content type|"
+    r"YouTube said: INFO", re.I)
 
 # Helyi fájlhiba letöltés közben (Windowson víruskereső, OneDrive vagy zárolás okozhatja):
 # "Unable to download video: [Errno 2] No such file or directory: '….mp4.part-Frag66'"
@@ -54,6 +72,11 @@ _PART_ID = re.compile(r"\[([^\[\]\\/]+)\]\.[A-Za-z0-9]+\.part")  # a videó azon
 UNAVAILABLE_FILE = "elerhetetlen_azonositok.txt"
 AUTH_STREAK_LIMIT = 3  # ennyi egymás utáni hitelesítési hiba után megáll / újraindul
 MAX_RESTARTS = 2
+RATE_STREAK_LIMIT = 3  # ennyi egymás utáni rate limit jelzés után várakozik
+MAX_RATE_WAITS = 4  # forrásonként legfeljebb ennyiszer vár rate limit miatt, utána megáll
+RATE_WAIT_CAP_MIN = 60  # a várakozás felső határa (a yt-dlp szerint a korlátozás akár egy óra)
+MAX_EXTRA_PASSES = 2  # az átmenetileg elbukott videók újrapróbálásának köre egy forráson
+EXTRA_PASS_PAUSE = 60  # másodperc két kör között
 
 
 _LISTING = re.compile(r"/(shorts|videos|streams|live|featured|releases)$|^/playlist$")
@@ -67,7 +90,7 @@ def is_listing(url: str) -> bool:
 
 def classify_unavailable(text: str) -> str | None:
     """Ha a hibaüzenet tartósan elérhetetlen videóról szól, a magyar okot adja vissza."""
-    if "try again" in text.lower():  # átmeneti hiba, nem jegyezzük fel
+    if classify_transient(text):  # átmeneti hiba (rate limit stb.), nem jegyezzük fel
         return None
     for pattern, reason in _UNAVAILABLE:
         if pattern.search(text):
@@ -75,8 +98,23 @@ def classify_unavailable(text: str) -> str | None:
     return None
 
 
+def classify_transient(text: str) -> str | None:
+    """'rate': a YouTube korlátoz; 'soft': nincs letölthető formátum (átmeneti); különben None."""
+    if _RATE_LIMIT.search(text):
+        return "rate"
+    if _SOFT_FAIL.search(text):
+        return "soft"
+    if "try again" in text.lower():
+        return "rate"
+    return None
+
+
 class _RestartNeeded(DownloadCancelled):
     """A sütik valószínűleg elévültek: az aktuális forrást friss sütikkel újra kell kezdeni."""
+
+
+class _RateLimited(DownloadCancelled):
+    """A YouTube korlátoz: várni kell, majd az aktuális forrást újra kell kezdeni."""
 
 
 BROWSERS = ("edge", "chrome", "firefox")
@@ -344,45 +382,78 @@ class Summary:
     would_download: int = 0  # csak listázás módban: ennyit töltene le
     bytes: int = 0  # a futás alatt letöltött adatmennyiség
     avg_speed: float | None = None  # átlagsebesség (B/s), a videók közti szünetekkel együtt
+    rate_limited: int = 0  # ennyi videónál jelzett rate limitet a YouTube
+    soft_failed: int = 0  # átmenetileg nem volt letölthető formátum
+    unresolved: int = 0  # az újrapróbálások után is átmenetileg elbukott videók
     errors: int = 0
     cancelled: bool = False
 
 
 class _Logger:
-    """A yt-dlp üzeneteit a mi log-függvényünkbe vezeti, zajszűréssel."""
+    """A yt-dlp üzeneteit a mi log-függvényünkbe vezeti: zajszűrés, az ismétlődő „kihagyva” sorok összevonása."""
 
-    def __init__(self, log: Callable[[str], None], summary: Summary, verbose: bool,
+    def __init__(self, raw_log: Callable[[str], None], summary: Summary, verbose: bool,
                  using_cookies: bool = False,
                  on_unavailable: Callable[[str, str], None] | None = None,
                  on_auth_problem: Callable[[], None] | None = None,
-                 on_local_error: Callable[[str | None], None] | None = None):
-        self._log, self.summary, self.verbose = log, summary, verbose
+                 on_local_error: Callable[[str | None], None] | None = None,
+                 on_rate_limit: Callable[[str], None] | None = None,
+                 on_soft_fail: Callable[[str], None] | None = None,
+                 on_video_failed: Callable[[str], None] | None = None):
+        self._raw, self.summary, self.verbose = raw_log, summary, verbose
         self.using_cookies = using_cookies
         self.on_local_error = on_local_error  # (videó-azonosító vagy None): helyi fájlhiba letöltés közben
-        self._local_hint_shown = False
         self.on_unavailable = on_unavailable  # (videó-azonosító, ok): tartósan nem letölthető videó
         self.on_auth_problem = on_auth_problem  # bot-ellenőrzés vagy érvénytelen sütik
+        self.on_rate_limit = on_rate_limit  # (videó-azonosító): a YouTube korlátoz
+        self.on_soft_fail = on_soft_fail  # (videó-azonosító): átmenetileg nincs letölthető formátum
+        self.on_video_failed = on_video_failed  # (videó-azonosító): bármilyen hiba egy videónál
+        self._local_hint_shown = False
         self._bot_hint_shown = False
         self._cookie_hint_shown = False
+        self._skips: dict[str, int] = {}
 
+    # -- kimenet --------------------------------------------------------------
     def log(self, msg: str) -> None:
-        self._log(_ANSI.sub("", msg))
+        self.flush()  # a felgyűlt „kihagyva” számlálót előbb kiírjuk, hogy a sorrend helyes maradjon
+        self._raw(_ANSI.sub("", msg))
 
+    def _skip(self, kind: str) -> None:
+        self._skips[kind] = self._skips.get(kind, 0) + 1
+
+    def flush(self) -> None:
+        """A kihagyott videók (már letöltve, túl rövid…) egyetlen összesítő sorban jelennek meg."""
+        if not self._skips:
+            return
+        names = {"already": "már letöltve", "short": "túl rövid", "filtered": "a szűrő miatt",
+                 "known": "korábban elérhetetlen", "deferred": "ebben a körben már hibázott", "other": "egyéb"}
+        parts = [f"{n} {names[k]}" for k, n in self._skips.items() if n]
+        self._skips = {}
+        self._raw("↷ Kihagyva: " + ", ".join(parts))
+
+    # -- a yt-dlp logger felülete ----------------------------------------------
     def debug(self, msg: str) -> None:
         msg = _ANSI.sub("", msg)
         if "has already been recorded in the archive" in msg or "has already been downloaded" in msg:
             self.summary.skipped += 1
-            self.log("↷ Már letöltve, kihagyom.")
+            self._skip("already")
         elif "Kihagyva (" in msg:  # a saját szűrőnk üzenete
             if "túl rövid" in msg:
                 self.summary.too_short += 1
+                self._skip("short")
             elif "Kihagyva (szűrő" in msg:
                 self.summary.filtered += 1
+                self._skip("filtered")
             elif "korábban elérhetetlen" in msg:
                 self.summary.known_unavailable += 1
+                self._skip("known")
+            elif "ebben a körben már hibázott" in msg:
+                self._skip("deferred")
             else:
                 self.summary.skipped += 1
-            self.log("↷ " + msg.removeprefix("[download] "))
+                self._skip("other")
+            if self.verbose:
+                self.log("   " + msg.removeprefix("[download] "))
         elif self.verbose:
             self.log(msg)
 
@@ -391,6 +462,8 @@ class _Logger:
 
     def warning(self, msg: str) -> None:
         msg = _ANSI.sub("", msg)
+        if _NOISE_WARN.search(msg) and not self.verbose:
+            return  # videónként ismétlődő, a letöltést nem érintő figyelmeztetés
         self.log("⚠ " + msg)
         if _COOKIES_INVALID.search(msg):
             if not self._cookie_hint_shown:
@@ -402,10 +475,39 @@ class _Logger:
     def error(self, msg: str) -> None:
         msg = _ANSI.sub("", msg).removeprefix("ERROR: ")
         m = _ERR_ID.match(msg)
-        reason = classify_unavailable(m.group(2)) if m else None
-        if m and reason:
+        vid, text = (m.group(1), m.group(2)) if m else (None, msg)
+
+        no_tab = _NO_TAB.search(msg)
+        if no_tab:  # nem hiba: a csatornának egyszerűen nincs ilyen füle
+            self.log(f"ℹ A csatornának nincs „{no_tab.group(1)}” füle, kihagyom.")
+            return
+
+        kind = classify_transient(text)
+        if kind and vid:
+            # nem a videó hibája: nem jegyezzük fel véglegesen, később újra próbáljuk
+            if kind == "rate":
+                self.summary.rate_limited += 1
+                n = self.summary.rate_limited
+                if n == 1 or n % 10 == 0:
+                    self.log(f"⏳ A YouTube korlátozza a kéréseket (rate limit), {n} videónál jelezte eddig; "
+                             f"legutóbb: {vid}")
+                if self.on_rate_limit:
+                    self.on_rate_limit(vid)
+            else:
+                self.summary.soft_failed += 1
+                n = self.summary.soft_failed
+                if n == 1 or n % 10 == 0:
+                    self.log(f"⏳ {vid}: most nincs letölthető formátum (átmeneti), később újra próbálom "
+                             f"({n}. ilyen).")
+                if self.on_soft_fail:
+                    self.on_soft_fail(vid)
+            if self.verbose:
+                self.log("   " + msg)
+            return
+
+        reason = classify_unavailable(text) if vid else None
+        if vid and reason:
             # nem valódi hiba: a videó tartósan nem tölthető le. Feljegyezzük, hogy legközelebb ne próbálkozzunk.
-            vid = m.group(1)
             self.summary.unavailable += 1
             link = f" https://www.youtube.com/watch?v={vid}" if msg.startswith("[youtube]") else ""
             self.log(f"⊘ Nem tölthető le ({reason}): {vid}{link} – a következő futásoknál kihagyom.")
@@ -414,8 +516,11 @@ class _Logger:
             if self.on_unavailable:
                 self.on_unavailable(vid, reason)
             return
+
         self.summary.errors += 1
         self.log("✖ " + msg)
+        if vid and self.on_video_failed:
+            self.on_video_failed(vid)
         if _LOCAL_ERR.search(msg):
             if not self._local_hint_shown:
                 self._local_hint_shown = True
@@ -456,12 +561,16 @@ class Downloader:
         verbose: bool = False,
         include_playlists: bool = False,
         retry_unavailable: bool = False,
+        rate_wait_minutes: float = 15,
     ):
         if kind not in KINDS:
             raise ValueError(f"Ismeretlen típus: {kind}")
         self.out_dir = Path(out_dir).expanduser()
-        self.log = log
+        self._user_log = log
+        self._logger: _Logger | None = None  # az éppen futó forrás naplózója (a felgyűlt „kihagyva” sorokhoz)
         self.progress = progress or (lambda pct, text: None)
+        # Rate limit (a YouTube korlátoz) esetén ennyi percet vár először; utána duplázza, legfeljebb egy óráig.
+        self.rate_wait_minutes = max(0.0, float(rate_wait_minutes if rate_wait_minutes is not None else 15))
         self.kind = kind
         self.min_minutes = max(0.0, float(min_minutes or 0))
         self.include = compile_terms(include)
@@ -497,13 +606,31 @@ class Downloader:
         self._local_failed: list[str] = []  # helyi fájlhiba miatt elbukott videók (újrapróbáljuk)
         self._vid_urls: dict[str, str] = {}  # videó-azonosító -> link (az újrapróbáláshoz)
         self._ydl: yt_dlp.YoutubeDL | None = None  # az éppen futó yt-dlp példány
+        self._rl_streak = 0  # egymás utáni rate limit jelzések
+        self._rl_hit = False  # elég sok volt egymás után: várni kell, és a forrást újra kell kezdeni
+        self._failed_ids: set[str] = set()  # ebben a körben már hibázott videók: nem kérdezzük le újra (pl. másik listán)
+        self._transient_ids: set[str] = set()  # átmenetileg elbukott videók: a kör végén újra próbáljuk
         self._reset_stats()
         self._active_min = 0  # másodperc; az éppen futó célra érvényes szűrő
         self._apply_words = False  # az éppen futó célra élnek-e a szószűrők
         self._summary = Summary()
 
+    def log(self, msg: str) -> None:
+        """Naplósor; előtte kiírja a felgyűlt „kihagyva” összesítőt, hogy a sorrend helyes maradjon."""
+        if self._logger is not None:
+            self._logger.flush()
+        self._user_log(msg)
+
     def cancel(self) -> None:
         self._cancelled = True
+
+    def _make_logger(self, summary: Summary) -> _Logger:
+        self._logger = _Logger(
+            self._user_log, summary, self.verbose, self._using_cookies(),
+            on_unavailable=self._on_unavailable, on_auth_problem=self._on_auth_problem,
+            on_local_error=self._on_local_error, on_rate_limit=self._on_rate_limit,
+            on_soft_fail=self._on_soft_fail, on_video_failed=self._on_video_failed)
+        return self._logger
 
     # -- yt-dlp beállítások -------------------------------------------------
     def build_options(self, summary: Summary, target: Target) -> dict:
@@ -528,9 +655,7 @@ class Downloader:
             "noprogress": True,
             "quiet": True,
             "no_warnings": False,
-            "logger": _Logger(self.log, summary, self.verbose, self._using_cookies(),
-                              on_unavailable=self._on_unavailable, on_auth_problem=self._on_auth_problem,
-                              on_local_error=self._on_local_error),
+            "logger": self._make_logger(summary),
             "progress_hooks": [self._on_progress],
             "post_hooks": [lambda path: self._on_done(path, summary)],
             "match_filter": self._filter,
@@ -574,10 +699,15 @@ class Downloader:
             raise DownloadCancelled()
         if self._stale:
             raise _RestartNeeded()  # az aktuális yt-dlp példány megáll; a _run_target újraindítja
+        if self._rl_hit:
+            raise _RateLimited()  # a _run_target várakozik, majd újrakezdi a forrást
         if not info.get("id") and not info.get("title"):
             return None  # a lista egészére vonatkozó hívás: nincs mit megítélni
         title = info.get("title") or info.get("id") or "?"
         vid = info.get("id")
+        if vid and vid in self._failed_ids:
+            # ugyanaz a videó egy másik listán is szerepel: ebben a körben nem kérdezzük le újra (kímélet)
+            return f"Kihagyva (ebben a körben már hibázott): {title}"
         if vid and not self.retry_unavailable and vid in self._unavail:
             reason = self._unavail[vid].split("\t")[0]
             return f"Kihagyva (korábban elérhetetlen: {reason}): {title}"
@@ -687,6 +817,62 @@ class Downloader:
         if self._bot_streak >= AUTH_STREAK_LIMIT:
             self._stale = True
 
+    # -- rate limit és átmeneti hibák ---------------------------------------------
+    def _on_rate_limit(self, vid: str) -> None:
+        self._failed_ids.add(vid)
+        self._transient_ids.add(vid)
+        self._rl_streak += 1
+        if self._rl_streak >= RATE_STREAK_LIMIT:
+            self._rl_hit = True  # a következő bejegyzésnél leáll az aktuális kör (lásd _filter)
+
+    def _on_soft_fail(self, vid: str) -> None:
+        self._failed_ids.add(vid)
+        self._transient_ids.add(vid)
+
+    def _on_video_failed(self, vid: str) -> None:
+        self._failed_ids.add(vid)
+
+    def _sleep_cancelable(self, seconds: float, on_tick: Callable[[float], None] | None = None) -> bool:
+        """Megszakítható várakozás; False, ha közben megszakították."""
+        end = time.monotonic() + seconds
+        last_tick = -1e9
+        while True:
+            now = time.monotonic()
+            left = end - now
+            if left <= 0:
+                return True
+            if self._cancelled:
+                return False
+            if on_tick and now - last_tick >= 5:
+                on_tick(left)
+                last_tick = now
+            time.sleep(min(0.5, left))
+
+    def _wait_rate_limit(self, n: int) -> bool:
+        """Rate limit után vár (15, 30, 60, 60 perc…), True = utána újrakezdhetjük a forrást."""
+        if self._cancelled:
+            return False
+        if n >= MAX_RATE_WAITS or self.rate_wait_minutes <= 0:
+            self.log("■ A YouTube továbbra is korlátoz, ezért leállok, hogy ne rontsam a helyzetet. Várj egy-két "
+                     "órát, majd indítsd újra: a már letöltött videók kimaradnak, ott folytatja, ahol abbahagyta.")
+            return False
+        minutes = min(RATE_WAIT_CAP_MIN, self.rate_wait_minutes * (2 ** n))
+        seconds = minutes * 60
+        self.log(f"⏳ A YouTube egymás után {RATE_STREAK_LIMIT} videónál rate limitet jelzett. Várok {minutes:g} "
+                 f"percet ({n + 1}/{MAX_RATE_WAITS}. várakozás), utána újrakezdem ezt a forrást; ami már megvan, "
+                 "kimarad, ami elbukott, újra próbálkozik.")
+
+        def tick(left: float) -> None:
+            self.progress(0, f"⏳ Rate limit miatti várakozás – hátra: {fmt_duration(left)}")
+            self._emit(phase="waiting", indeterminate=True, percent=100 * (1 - left / seconds), speed=None,
+                       eta=left, done=0, total=None)
+
+        tick(seconds)
+        if not self._sleep_cancelable(seconds, tick):
+            return False
+        self.log("▶ A várakozás letelt, folytatom.")
+        return True
+
     # -- helyi fájlhiba: egyesével tölt, és újrapróbálja a hibás videót ---------------
     def _on_local_error(self, vid: str | None) -> None:
         self._seq_fragments = True
@@ -781,6 +967,7 @@ class Downloader:
         self._vid_urls[vid] = info.get("webpage_url") or info.get("original_url") or ""
         self._count += 1
         self._bot_streak = 0  # ez a videó sikeresen kinyerhető volt: véget ér a hitelesítési hibák sorozata
+        self._rl_streak = 0  # ...és a rate limit jelzések sorozata is
         if vid in self._unavail:  # újrapróbálás módban: mostantól letölthető, kivesszük a listából
             self._forget_unavailable(vid)
         self._vid_done = self._cur_bytes = 0
@@ -883,9 +1070,12 @@ class Downloader:
                      ("; gyors lista: a videókat nem kérdezi le külön, a cím és a hossz a listából jön)"
                       if self._flat_dry else ")"))
         done_before = len(summary.downloaded)
-        restarts = 0
+        restarts = rl_waits = extra_passes = 0
         while True:
             self._bot_streak, self._stale = 0, False
+            self._rl_streak, self._rl_hit = 0, False
+            # új kör: ami nincs meg, azt újra lehet próbálni (az archívum a megvalókat kihagyja)
+            self._failed_ids, self._transient_ids = set(), set()
             self._limit_left = None
             if self.limit:  # újraindításkor csak a hátralévő darabszámot engedjük
                 self._limit_left = self.limit - (len(summary.downloaded) - done_before)
@@ -897,7 +1087,7 @@ class Downloader:
                     self._ydl = ydl
                     try:
                         ydl.download([target.url])
-                    except _RestartNeeded:  # a DownloadCancelled alosztálya, ezért előbb kell
+                    except (_RestartNeeded, _RateLimited):  # a DownloadCancelled alosztályai, ezért előbb kell
                         raise
                     except MaxDownloadsReached:
                         self.log(f"Elértem a {self.limit} videós korlátot.")
@@ -913,13 +1103,34 @@ class Downloader:
                     restarts += 1
                     continue
                 self._fatal = True
+            except _RateLimited:
+                if self._wait_rate_limit(rl_waits):
+                    rl_waits += 1
+                    continue
+                self._fatal = True
+                summary.cancelled = summary.cancelled or self._cancelled
             except CookieLoadError:
                 # a yt-dlp már kiírta az okot; minden további forrás ugyanígy elbukna, ezért megállunk
                 self._fatal = True
                 self.log(HINT_COOKIE_LOAD)
             finally:
                 self._ydl = None
+            # normál vég: az átmenetileg elbukott videókat (rate limit, formátumhiba) még egyszer megpróbáljuk
+            if (self._transient_ids and not self._fatal and not self._cancelled
+                    and extra_passes < MAX_EXTRA_PASSES):
+                extra_passes += 1
+                self.log(f"↻ {len(self._transient_ids)} videó átmenetileg nem volt letölthető (rate limit / formátumhiba). "
+                         f"{EXTRA_PASS_PAUSE:g} mp múlva újra próbálom ({extra_passes}/{MAX_EXTRA_PASSES}).")
+                if not self._sleep_cancelable(EXTRA_PASS_PAUSE):
+                    break
+                continue
             break
+        if self._transient_ids and not self.dry_run:
+            summary.unresolved += len(self._transient_ids)
+            self.log(f"⚠ {len(self._transient_ids)} videó átmenetileg nem volt letölthető, ezért kimaradt. Indítsd újra "
+                     "később: a már letöltöttek kimaradnak, ezeket újra megpróbálja.")
+        if self._logger is not None:
+            self._logger.flush()
         if not self._fatal:
             self._retry_local(target, summary)  # helyi fájlhiba miatt elbukottak újrapróbálása
 
@@ -1014,6 +1225,10 @@ class Downloader:
             parts.append(f"{summary.filtered} a szűrő miatt kihagyva")
         if summary.unavailable or summary.known_unavailable:
             parts.append(f"{summary.unavailable} új + {summary.known_unavailable} korábbi elérhetetlen kihagyva")
+        if summary.rate_limited or summary.soft_failed:
+            parts.append(f"{summary.rate_limited} rate limit jelzés, {summary.soft_failed} átmeneti formátumhiba")
+        if summary.unresolved:
+            parts.append(f"{summary.unresolved} videó átmenetileg elbukott (futtasd újra később)")
         parts.append(f"{summary.errors} hiba")
         summary.bytes = self._finished_bytes
         summary.avg_speed = self._session_avg()
@@ -1062,6 +1277,10 @@ def build_parser(default_kind: str = "shorts") -> argparse.ArgumentParser:
                     help="azonos felbontásnál ne részesítse előnyben a H.264-et (VP9/AV1 is jöhet)")
     ap.add_argument("--no-archive", action="store_true",
                     help="ne jegyezze fel a letöltötteket (újra letölt mindent)")
+    ap.add_argument("--rate-limit-wait", type=float, default=15, metavar="PERC",
+                    help="ha a YouTube rate limitet jelez, ennyi percet vár, majd újrapróbálja; minden újabb "
+                         "várakozás dupla hosszú (15, 30, 60, 60 perc), legfeljebb 4-szer (alapból: %(default)s; "
+                         "0 = nem vár, leáll)")
     ap.add_argument("--cookies-from-browser", metavar="BÖNGÉSZŐ", help="pl. edge, chrome, firefox")
     ap.add_argument("--cookies", metavar="FÁJL", help="cookies.txt (Netscape formátum)")
     ap.add_argument("--template", default=DEFAULT_TEMPLATE,
@@ -1090,6 +1309,7 @@ def main(argv: list[str] | None = None, default_kind: str = "shorts") -> int:
         cookies_browser=args.cookies_from_browser,
         cookies_file=args.cookies,
         template=args.template,
+        rate_wait_minutes=args.rate_limit_wait,
         verbose=args.verbose,
     )
     try:
