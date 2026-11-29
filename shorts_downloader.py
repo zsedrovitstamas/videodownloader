@@ -571,11 +571,16 @@ class Downloader:
         include_playlists: bool = False,
         retry_unavailable: bool = False,
         rate_wait_minutes: float = 15,
+        save_log: bool = True,
     ):
         if kind not in KINDS:
             raise ValueError(f"Ismeretlen típus: {kind}")
         self.out_dir = Path(out_dir).expanduser()
-        self._user_log = log
+        self._log_cb = log
+        self._user_log = self._tee_log  # a sorok a megadott kimenetre és (ha be van kapcsolva) a naplófájlba mennek
+        self.save_log = save_log
+        self._log_file = None
+        self.log_path: Path | None = None  # az utolsó futás naplófájlja
         self._logger: _Logger | None = None  # az éppen futó forrás naplózója (a felgyűlt „kihagyva” sorokhoz)
         self.progress = progress or (lambda pct, text: None)
         # Rate limit (a YouTube korlátoz) esetén ennyi percet vár először; utána duplázza, legfeljebb egy óráig.
@@ -613,6 +618,7 @@ class Downloader:
         self._dry_seen: set = set()  # listázásnál már kiírt videók (a duplikált szűrő-hívások ellen)
         self._seq_fragments = False  # helyi fájlhiba után: a darabokat egyesével tölti
         self._local_failed: list[str] = []  # helyi fájlhiba miatt elbukott videók (újrapróbáljuk)
+        self._unresolved_links: dict[str, str] = {}  # átmenetileg elbukott videók: azonosító -> link
         self._vid_urls: dict[str, str] = {}  # videó-azonosító -> link (az újrapróbáláshoz)
         self._ydl: yt_dlp.YoutubeDL | None = None  # az éppen futó yt-dlp példány
         self._rl_streak = 0  # egymás utáni rate limit jelzések
@@ -623,6 +629,28 @@ class Downloader:
         self._active_min = 0  # másodperc; az éppen futó célra érvényes szűrő
         self._apply_words = False  # az éppen futó célra élnek-e a szószűrők
         self._summary = Summary()
+
+    def _tee_log(self, msg: str) -> None:
+        self._log_cb(msg)
+        if self._log_file is not None:
+            try:
+                stamp = time.strftime("%H:%M:%S")
+                self._log_file.write("\n".join(f"{stamp} {ln}" if i == 0 else f"         {ln}"
+                                               for i, ln in enumerate(str(msg).split("\n"))) + "\n")
+            except (OSError, ValueError):
+                self._log_file = None  # a naplófájl hibája ne állítsa meg a letöltést
+
+    def _open_log_file(self) -> None:
+        self._log_file = self.log_path = None
+        if not self.save_log:
+            return
+        try:
+            folder = self.out_dir / "naplok"
+            folder.mkdir(parents=True, exist_ok=True)
+            self.log_path = folder / f"naplo_{time.strftime('%Y-%m-%d_%H-%M-%S')}.txt"
+            self._log_file = open(self.log_path, "a", encoding="utf-8", buffering=1)
+        except OSError:
+            self._log_file = self.log_path = None
 
     def log(self, msg: str) -> None:
         """Naplósor; előtte kiírja a felgyűlt „kihagyva” összesítőt, hogy a sorrend helyes maradjon."""
@@ -1136,12 +1164,54 @@ class Downloader:
             break
         if self._transient_ids and not self.dry_run:
             summary.unresolved += len(self._transient_ids)
+            for vid in self._transient_ids:
+                self._unresolved_links[vid] = self._vid_urls.get(vid) or f"https://www.youtube.com/watch?v={vid}"
             self.log(f"⚠ {len(self._transient_ids)} videó átmenetileg nem volt letölthető, ezért kimaradt. Indítsd újra "
                      "később: a már letöltöttek kimaradnak, ezeket újra megpróbálja.")
         if self._logger is not None:
             self._logger.flush()
         if not self._fatal:
             self._retry_local(target, summary)  # helyi fájlhiba miatt elbukottak újrapróbálása
+
+    FAILED_LINKS_FILE = "elbukott_linkek.txt"
+
+    def _write_failed_links(self, summary: Summary) -> None:
+        """Az átmenetileg elbukott videók linkjei egy fájlba (pl. kézi letöltéshez a böngészőből).
+
+        A korábbi futások bejegyzései megmaradnak, amíg a videó le nem töltődik (archívum vagy ez a futás)."""
+        if self.dry_run:
+            return
+        path = self.out_dir / self.FAILED_LINKS_FILE
+        links: dict[str, str] = {}
+        try:
+            for line in path.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if line and not line.startswith("#"):
+                    m = re.search(r"[?&]v=([\w-]+)", line)
+                    links[m.group(1) if m else line] = line
+        except OSError:
+            pass
+        links.update(self._unresolved_links)
+        done: set[str] = set()
+        if self.use_archive:
+            try:
+                for line in (self.out_dir / "letoltott_azonositok.txt").read_text(encoding="utf-8").splitlines():
+                    if line.strip():
+                        done.add(line.split()[-1])  # "youtube AZONOSÍTÓ"
+            except OSError:
+                pass
+        keep = {vid: url for vid, url in links.items()
+                if vid not in done and not any(f"[{vid}]" in d for d in summary.downloaded)}
+        try:
+            if keep:
+                path.write_text("\n".join(keep.values()) + "\n", encoding="utf-8")
+                if self._unresolved_links:
+                    self.log(f"📝 Az átmenetileg elbukott videók linkjei: {path} ({len(keep)} db) – kézzel, pl. "
+                             "böngészőből is letölthetők.")
+            elif path.exists():
+                path.unlink()
+        except OSError:
+            pass
 
     RESTART_PAUSE = 10  # másodperc az újraindítás előtt (a böngésző kiírhatja az új sütiket)
 
@@ -1168,13 +1238,31 @@ class Downloader:
         return False
 
     def run(self, links: str | list[str]) -> Summary:
-        """Egy vagy több link (szövegként elválasztva, vagy listaként) letöltése."""
+        """Egy vagy több link (szövegként elválasztva, vagy listaként) letöltése.
+
+        A napló dátumozott fájlba is mentődik: <célmappa>/naplok/naplo_ÉÉÉÉ-HH-NN_óó-pp-mm.txt"""
         items = parse_links(links) if isinstance(links, str) else list(links)
-        summary = Summary()
         if not items:
             raise ValueError("Nincs megadva link.")
+        self.out_dir.mkdir(parents=True, exist_ok=True)
+        self._open_log_file()
+        try:
+            if self.log_path:
+                self._user_log(f"Napló mentése: {self.log_path}")
+            return self._run(items)
+        finally:
+            if self._log_file is not None:
+                try:
+                    self._log_file.close()
+                except OSError:
+                    pass
+                self._log_file = None
+
+    def _run(self, items: list[str]) -> Summary:
+        summary = Summary()
         self._reset_stats()
         self._seq_fragments, self._local_failed, self._vid_urls = False, [], {}
+        self._unresolved_links = {}
         self.out_dir.mkdir(parents=True, exist_ok=True)
         self._load_unavailable()
         if not find_ffmpeg():
@@ -1228,6 +1316,7 @@ class Downloader:
                 if self._fatal:
                     break
                 self._run_target(target, summary)
+        self._write_failed_links(summary)
         if self.dry_run:
             parts = [f"{summary.would_download} videót töltene le"]
         else:
@@ -1299,6 +1388,8 @@ def build_parser(default_kind: str = "shorts") -> argparse.ArgumentParser:
     ap.add_argument("--cookies", metavar="FÁJL", help="cookies.txt (Netscape formátum)")
     ap.add_argument("--template", default=DEFAULT_TEMPLATE,
                     help="yt-dlp kimeneti sablon a célmappán belül; a {kind} a Shorts/Videók almappa")
+    ap.add_argument("--no-log-file", action="store_true",
+                    help="ne mentse a naplót dátumozott fájlba (alapból: <célmappa>/naplok/naplo_….txt)")
     ap.add_argument("-v", "--verbose", action="store_true", help="részletes yt-dlp napló")
     return ap
 
@@ -1324,6 +1415,7 @@ def main(argv: list[str] | None = None, default_kind: str = "shorts") -> int:
         cookies_file=args.cookies,
         template=args.template,
         rate_wait_minutes=args.rate_limit_wait,
+        save_log=not args.no_log_file,
         verbose=args.verbose,
     )
     try:

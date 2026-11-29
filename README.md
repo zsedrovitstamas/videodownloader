@@ -110,6 +110,7 @@ python shorts_downloader.py link1 link2 link3 -o D:\Videok
 | `--with-playlists` | csatorna főoldalánál a lejátszási listákat (`…/playlists`) is végigjárja |
 | `--rate-limit-wait PERC` | rate limit esetén ennyit vár, majd újrapróbálja (alapból 15; a további várakozások dupla hosszúak; 0 = nem vár, leáll) |
 | `--retry-unavailable` | a korábban elérhetetlennek jelölt videókat is újra megpróbálja |
+| `--no-log-file` | ne mentse a naplót fájlba |
 | `-v` | részletes napló |
 
 Újrafuttatáskor a már letöltött videókat kihagyja (`letoltott_azonositok.txt` a célmappában), így a csatornát később is frissítheted: csak az új videókat tölti le.
@@ -194,6 +195,11 @@ Ha sok videót kérsz le, a YouTube átmenetileg korlátozhatja a kéréseket. E
 * egy-két elszórt jelzésnél nem vár hosszan: a forrás végén 60 mp múlva még kétszer újrapróbálja az elbukott videókat. Ami még így sem sikerült, az összesítésben „átmenetileg elbukott” (nem hiba), a következő futás újra megpróbálja.
 
 A várakozás alapértéke (15 perc) a böngészős oldal **Sebesség** blokkjában (**Várakozás rate limit után**) vagy a `--rate-limit-wait PERC` kapcsolóval állítható; 0 esetén nem vár, hanem azonnal leáll. A 15–30–60 perces létra a yt-dlp saját tájékoztatásán alapul („akár egy órára korlátozhat”); hogy a YouTube valójában mennyi után enged vissza, az változó. Ha gyakran korlátoz, **kisebb adagokban dolgozz** (**Legfeljebb** mező), és bejelentkezett böngészővel inkább fiókot kímélj (lásd lent).
+
+## Naplófájlok és az elbukott linkek
+
+* Minden futás naplója **dátumozott fájlba is mentődik** a célmappában: `naplok/naplo_ÉÉÉÉ-HH-NN_óó-pp-mm.txt` (a sorok elején időponttal). A fájl útvonalát a futás első sora kiírja. Kikapcsolás: `--no-log-file`.
+* Az **átmenetileg elbukott** videók (rate limit, formátumhiba) teljes linkje a célmappa `elbukott_linkek.txt` fájlába kerül, soronként egy. Ezeket kézzel, például a böngészőből (Video DownloadHelper) is letöltheted. A fájl a futások között megmarad; az a videó, amelyik később letöltődik, magától kikerül belőle, és ha üres lesz, a fájl is törlődik.
 
 ## Hibaelhárítás
 
