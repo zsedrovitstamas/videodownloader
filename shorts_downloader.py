@@ -313,6 +313,15 @@ def find_js_runtimes() -> dict[str, dict]:
     return {name: {} for name in JS_RUNTIMES if shutil.which(name)}
 
 
+def has_ejs() -> bool:
+    """A yt-dlp-ejs csomag a YouTube JS-védelmét (n challenge) oldja meg; nélküle csak storyboard képek maradnak."""
+    import importlib.util
+    try:
+        return importlib.util.find_spec("yt_dlp_ejs") is not None
+    except (ImportError, ValueError):
+        return False
+
+
 def find_aria2c() -> str | None:
     """Több kapcsolatos (gyors) letöltéshez; külön telepítendő (winget install aria2.aria2)."""
     return shutil.which("aria2c")
@@ -1171,6 +1180,11 @@ class Downloader:
         if not find_ffmpeg():
             self.log("⚠ Nincs ffmpeg: a legjobb minőség (külön videó+hang) nem fűzhető össze, "
                      "ezért csak az egyben elérhető formátum tölthető le. Lásd a README-t.")
+        if not has_ejs():
+            self.log("⚠ Hiányzik a yt-dlp-ejs csomag, ezért a YouTube védelmét (n challenge) nem tudja megoldani: "
+                     "sok videónál „Requested format is not available” hiba lesz (csak képek érhetők el). "
+                     "Javítás: python -m pip install -U \"yt-dlp[default]\" (a start_web.bat ezt magától megteszi, "
+                     "ha azzal indítod).")
         if not find_js_runtimes():
             self.log("⚠ Nincs Deno/Node.js telepítve: a YouTube a legjobb formátumokat enélkül "
                      "gyakran nem adja ki (alacsony felbontás). Lásd a README-t.")

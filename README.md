@@ -198,6 +198,7 @@ A várakozás alapértéke (15 perc) a böngészős oldal **Sebesség** blokkjá
 ## Hibaelhárítás
 
 * **Alacsony felbontás / „Requested format is not available”**: nincs Deno/Node telepítve, vagy elavult a yt-dlp (indítsd újra a `start_web.bat`-ot).
+  Ha a naplóban `n challenge solving failed` vagy `Only images are available for download` áll, akkor a yt-dlp nem tudja megoldani a YouTube JS-védelmét: nincs telepítve a `yt-dlp-ejs` csomag (vagy a Deno/Node). A `python -m yt_dlp …` parancs a **rendszer** Pythonját használja, nem a letöltő saját `.venv` környezetét; ellenőrizni a letöltő mappájából így tudsz: `.venv\Scripts\python.exe -m yt_dlp -F --cookies-from-browser firefox LINK`. Javítás: `.venv\Scripts\python.exe -m pip install -U "yt-dlp[default]"` (a `start_web.bat` ezt indításkor is megteszi). A program a futás elején figyelmeztet, ha az ejs hiányzik.
 * **„Sign in to confirm you're not a bot”**: a YouTube ilyenkor bejelentkezést kér (gyakran akkor, ha sok kérés jön egy IP-ről). A program a hiba után magától kiírja a teendőt. A megoldás a böngésződ bejelentkezésének használata:
   1. Jelentkezz be a YouTube-ra abban a böngészőben, majd **zárd be teljesen** (a háttérfolyamatait is).
   2. A böngészős oldalon nyisd ki a **Bejelentkezés** blokkot, és válaszd ki a böngészőt (parancssorban: `--cookies-from-browser firefox`). A Firefox sütijeit a program megbízhatóan ki tudja olvasni akkor is, ha a böngésző nyitva van.
