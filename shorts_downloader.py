@@ -66,6 +66,9 @@ _NOISE_WARN = re.compile(
     r"Unsupported lockup view model content type|"
     r"YouTube said: INFO", re.I)
 
+# Ártalmatlan hibasor (pl. az ffmpeg indexképes lépése): a videó ettől még elkészül
+_NOISE_ERR = re.compile(r"Did not get any data blocks", re.I)
+
 # Helyi fájlhiba letöltés közben (Windowson víruskereső, OneDrive vagy zárolás okozhatja):
 # "Unable to download video: [Errno 2] No such file or directory: '….mp4.part-Frag66'"
 _LOCAL_ERR = re.compile(r"Unable to download video: \[(?:Errno|WinError) \d+\]")
@@ -75,6 +78,7 @@ UNAVAILABLE_FILE = "elerhetetlen_azonositok.txt"
 AUTH_STREAK_LIMIT = 3  # ennyi egymás utáni hitelesítési hiba után megáll / újraindul
 MAX_RESTARTS = 2
 RATE_STREAK_LIMIT = 3  # ennyi egymás utáni rate limit jelzés után várakozik
+RATE_PRODUCTIVE_MIN = 10  # ennyi videó letöltése egy várakozás után: a várakozás sikeres volt, a létra újraindul
 MAX_RATE_WAITS = 4  # forrásonként legfeljebb ennyiszer vár rate limit miatt, utána megáll
 RATE_WAIT_CAP_MIN = 60  # a várakozás felső határa (a yt-dlp szerint a korlátozás akár egy óra)
 MAX_EXTRA_PASSES = 2  # az átmenetileg elbukott videók újrapróbálásának köre egy forráson
@@ -265,7 +269,7 @@ def plan(text: str, kind: str = "shorts", playlists: bool = False) -> list[Targe
             Target(
                 urlunparse(p._replace(path=f"{path}/{t}", query="", fragment="")),
                 KIND_SHORTS if t == "shorts" else KIND_VIDEOS,
-                t != "shorts",  # a hosszú videókra és a lejátszási listákra élnek a szűrők
+                True,  # a csatorna-fülekre és a lejátszási listákra élnek a szűrők (a Shortokra csak a szószűrő)
             )
             for t in tabs
         ]
@@ -279,7 +283,8 @@ def plan(text: str, kind: str = "shorts", playlists: bool = False) -> list[Targe
         or bool(_SINGLE_VIDEO.fullmatch(path))
     )
     if is_short:
-        return [Target(url, KIND_SHORTS, False)]
+        # a csatorna Shorts-füle szűrhető; egy konkrét Short linkje (/shorts/ID) nem: azt kifejezetten kérted
+        return [Target(url, KIND_SHORTS, path.endswith("/shorts"))]
     if single and yt:
         # Egy videó linkjében lévő lejátszási lista-paramétert (list=, index=…) eldobjuk, különben a
         # yt-dlp az egész listát letöltené.
@@ -485,6 +490,8 @@ class _Logger:
 
     def error(self, msg: str) -> None:
         msg = _ANSI.sub("", msg).removeprefix("ERROR: ")
+        if not msg.strip() or (_NOISE_ERR.search(msg) and not self.verbose):
+            return  # üres vagy ártalmatlan (a videó ettől még letöltődik) hibasor: nem számoljuk hibának
         m = _ERR_ID.match(msg)
         vid, text = (m.group(1), m.group(2)) if m else (None, msg)
 
@@ -572,9 +579,10 @@ class Downloader:
         verbose: bool = False,
         include_playlists: bool = False,
         retry_unavailable: bool = False,
-        rate_wait_minutes: float = 15,
+        rate_wait_minutes: float = 30,
         save_log: bool = True,
         open_browser: bool = False,
+        save_metadata: bool = False,
         on_rate_wait: Callable[[], None] | None = None,
     ):
         if kind not in KINDS:
@@ -586,6 +594,8 @@ class Downloader:
         # Rate limit várakozásnál megnyitja az elbukott videót a böngészőben (a felhasználó megnézi), és a
         # skip_wait() hívásra azonnal folytatja; különben kivárja az időt.
         self.open_browser = open_browser
+        self.save_metadata = save_metadata
+        self._meta_ids: set[str] = set()
         self.on_rate_wait = on_rate_wait
         self.wait_hint = ""  # a felületek ide írják, hogyan lehet azonnal folytatni
         self._skip_wait = threading.Event()
@@ -595,7 +605,7 @@ class Downloader:
         self._logger: _Logger | None = None  # az éppen futó forrás naplózója (a felgyűlt „kihagyva” sorokhoz)
         self.progress = progress or (lambda pct, text: None)
         # Rate limit (a YouTube korlátoz) esetén ennyi percet vár először; utána duplázza, legfeljebb egy óráig.
-        self.rate_wait_minutes = max(0.0, float(rate_wait_minutes if rate_wait_minutes is not None else 15))
+        self.rate_wait_minutes = max(0.0, float(rate_wait_minutes if rate_wait_minutes is not None else 30))
         self.kind = kind
         self.min_minutes = max(0.0, float(min_minutes or 0))
         self.include = compile_terms(include)
@@ -629,6 +639,7 @@ class Downloader:
         self._dry_seen: set = set()  # listázásnál már kiírt videók (a duplikált szűrő-hívások ellen)
         self._seq_fragments = False  # helyi fájlhiba után: a darabokat egyesével tölti
         self._local_failed: list[str] = []  # helyi fájlhiba miatt elbukott videók (újrapróbáljuk)
+        self._err_ids: set[str] = set()  # hibaként számolt videók (ha később letöltődnek, a hiba visszavonódik)
         self._unresolved_links: dict[str, str] = {}  # átmenetileg elbukott videók: azonosító -> link
         self._vid_urls: dict[str, str] = {}  # videó-azonosító -> link (az újrapróbáláshoz)
         self._ydl: yt_dlp.YoutubeDL | None = None  # az éppen futó yt-dlp példány
@@ -741,7 +752,52 @@ class Downloader:
         return opts
 
     # -- hookok ---------------------------------------------------------------
+    META_FILE = "metaadatok.csv"
+    META_COLUMNS = ("azonosito", "link", "csatorna", "feltoltve", "hossz_mp", "nezettseg", "tetszik", "cim",
+                    "leiras", "cimkek", "kategoriak", "dontes")
+
+    def _load_meta_ids(self) -> None:
+        import csv
+        self._meta_ids = set()
+        if not self.save_metadata:
+            return
+        try:
+            with open(self.out_dir / self.META_FILE, encoding="utf-8-sig", newline="") as fh:
+                self._meta_ids = {row[0] for row in csv.reader(fh) if row and row[0] != self.META_COLUMNS[0]}
+        except OSError:
+            pass
+
+    def _record_meta(self, info, decision: str | None) -> None:
+        """A teljesen lekérdezett videó metaadatai egy sorban a metaadatok.csv-be (videónként egyszer)."""
+        import csv
+        vid = info.get("id")
+        if not vid or vid in self._meta_ids:
+            return
+        self._meta_ids.add(vid)
+        path = self.out_dir / self.META_FILE
+        try:
+            new = not path.exists() or path.stat().st_size == 0
+            with open(path, "a", encoding="utf-8-sig" if new else "utf-8", newline="") as fh:
+                w = csv.writer(fh)
+                if new:
+                    w.writerow(self.META_COLUMNS)
+                w.writerow([
+                    vid, info.get("webpage_url") or "", info.get("channel") or info.get("uploader") or "",
+                    info.get("upload_date") or "", info.get("duration") or "", info.get("view_count") or "",
+                    info.get("like_count") or "", info.get("title") or "", info.get("description") or "",
+                    ", ".join(info.get("tags") or []), ", ".join(info.get("categories") or []),
+                    decision or "letöltésre kerül",
+                ])
+        except OSError:
+            self.save_metadata = False  # a fájl hibája ne állítsa meg a letöltést
+
     def _filter(self, info, *, incomplete=False):
+        reason = self._filter_inner(info, incomplete=incomplete)
+        if self.save_metadata and not incomplete:
+            self._record_meta(info, reason)
+        return reason
+
+    def _filter_inner(self, info, *, incomplete=False):
         """Megszakítás + szűrés. Szöveget ad vissza, ha ki kell hagyni a videót."""
         if self._cancelled:
             raise DownloadCancelled()
@@ -884,6 +940,7 @@ class Downloader:
 
     def _on_video_failed(self, vid: str) -> None:
         self._failed_ids.add(vid)
+        self._err_ids.add(vid)
 
     def _sleep_cancelable(self, seconds: float, on_tick: Callable[[float], None] | None = None,
                           skippable: bool = False) -> bool:
@@ -905,7 +962,7 @@ class Downloader:
             time.sleep(min(0.5, left))
 
     def _wait_rate_limit(self, n: int) -> bool:
-        """Rate limit után vár (15, 30, 60, 60 perc…), True = utána újrakezdhetjük a forrást."""
+        """Rate limit után vár (30, 60, 60, 60 perc…), True = utána újrakezdhetjük a forrást."""
         if self._cancelled:
             return False
         if n >= MAX_RATE_WAITS or self.rate_wait_minutes <= 0:
@@ -925,7 +982,9 @@ class Downloader:
 
         self._skip_wait.clear()  # korábbi, elkésett gombnyomás ne számítson
         if self.wait_hint:
-            self.log(f"ℹ Ha közben megnézted a videót a böngészőben, a várakozás lerövidíthető: {self.wait_hint}.")
+            self.log("ℹ Ha közben megnézted a videót a böngészőben: előbb zárd be a videó lapját (nyitva a böngésző "
+                     "megújítja a sütiket, és a letöltő érvénytelent kapna), utána a várakozás lerövidíthető: "
+                     f"{self.wait_hint}.")
         if self.open_browser and self._last_rl_vid:
             url = self._vid_urls.get(self._last_rl_vid) or f"https://www.youtube.com/watch?v={self._last_rl_vid}"
             try:
@@ -998,8 +1057,6 @@ class Downloader:
                 self._fatal = True
             finally:
                 self._ydl = None
-            if len(summary.downloaded) > before:
-                summary.errors = max(0, summary.errors - 1)  # a kezdeti hibát helyreállítottuk
 
     def _fast_active(self) -> bool:
         return self.multi_connection and find_aria2c() is not None
@@ -1118,6 +1175,10 @@ class Downloader:
 
     def _on_done(self, path: str, summary: Summary) -> None:
         summary.downloaded.append(path)
+        m = re.search(r"\[([^\[\]]+)\]\.[A-Za-z0-9]+$", path)
+        if m and m.group(1) in self._err_ids:  # korábban hibásnak számolt videó most mégis megvan
+            self._err_ids.discard(m.group(1))
+            summary.errors = max(0, summary.errors - 1)
         try:
             shown = str(Path(path).relative_to(self.out_dir))
         except ValueError:
@@ -1126,7 +1187,8 @@ class Downloader:
 
     # -- futtatás -----------------------------------------------------------
     def _run_target(self, target: Target, summary: Summary) -> None:
-        self._active_min = int(self.min_minutes * 60) if target.apply_filters else 0
+        # a minimum hossz a hosszú videókra vonatkozik, a Shortokra nem; a szószűrő mindkettőre
+        self._active_min = int(self.min_minutes * 60) if target.apply_filters and target.folder != KIND_SHORTS else 0
         self._apply_words = target.apply_filters
         self._summary = summary
         self._count, self._vid_id = 0, None  # az új forrásnál újraindul a számláló
@@ -1146,6 +1208,7 @@ class Downloader:
                       if self._flat_dry else ")"))
         done_before = len(summary.downloaded)
         restarts = rl_waits = extra_passes = 0
+        dl_at_wait = len(summary.downloaded)
         while True:
             self._bot_streak, self._stale = 0, False
             self._rl_streak, self._rl_hit = 0, False
@@ -1178,12 +1241,23 @@ class Downloader:
                     restarts += 1
                     continue
                 self._fatal = True
+                if self._cancelled:
+                    summary.cancelled = True
+                    self.log("■ Megszakítva.")
             except _RateLimited:
+                gained = len(summary.downloaded) - dl_at_wait
+                dl_at_wait = len(summary.downloaded)
+                if rl_waits and gained >= RATE_PRODUCTIVE_MIN:
+                    self.log(f"✔ Az előző várakozás után {gained} videó lejött: a várakozás hatásos volt, "
+                             "a várakozási létra újraindul.")
+                    rl_waits = 0
                 if self._wait_rate_limit(rl_waits):
                     rl_waits += 1
                     continue
                 self._fatal = True
-                summary.cancelled = summary.cancelled or self._cancelled
+                if self._cancelled and not summary.cancelled:
+                    summary.cancelled = True
+                    self.log("■ Megszakítva.")
             except CookieLoadError:
                 # a yt-dlp már kiírta az okot; minden további forrás ugyanígy elbukna, ezért megállunk
                 self._fatal = True
@@ -1301,8 +1375,10 @@ class Downloader:
         self._reset_stats()
         self._seq_fragments, self._local_failed, self._vid_urls = False, [], {}
         self._unresolved_links = {}
+        self._err_ids = set()
         self.out_dir.mkdir(parents=True, exist_ok=True)
         self._load_unavailable()
+        self._load_meta_ids()
         if not find_ffmpeg():
             self.log("⚠ Nincs ffmpeg: a legjobb minőség (külön videó+hang) nem fűzhető össze, "
                      "ezért csak az egyben elérhető formátum tölthető le. Lásd a README-t.")
@@ -1355,6 +1431,8 @@ class Downloader:
                     break
                 self._run_target(target, summary)
         self._write_failed_links(summary)
+        if self._cancelled:
+            summary.cancelled = True
         if self.dry_run:
             parts = [f"{summary.would_download} videót töltene le"]
         else:
@@ -1418,10 +1496,13 @@ def build_parser(default_kind: str = "shorts") -> argparse.ArgumentParser:
                     help="azonos felbontásnál ne részesítse előnyben a H.264-et (VP9/AV1 is jöhet)")
     ap.add_argument("--no-archive", action="store_true",
                     help="ne jegyezze fel a letöltötteket (újra letölt mindent)")
-    ap.add_argument("--rate-limit-wait", type=float, default=15, metavar="PERC",
+    ap.add_argument("--rate-limit-wait", type=float, default=30, metavar="PERC",
                     help="ha a YouTube rate limitet jelez, ennyi percet vár, majd újrapróbálja; minden újabb "
-                         "várakozás dupla hosszú (15, 30, 60, 60 perc), legfeljebb 4-szer (alapból: %(default)s; "
-                         "0 = nem vár, leáll)")
+                         "várakozás dupla hosszú (30, 60, 60, 60 perc), legfeljebb 4-szer egymás után (ha egy várakozás "
+                         "után sok videó lejött, újraindul az 1. lépésről; alapból: %(default)s; 0 = nem vár, leáll)")
+    ap.add_argument("--save-metadata", action="store_true",
+                    help="a teljesen lekérdezett videók metaadatait (cím, leírás, címkék, dátum, hossz, nézettség, "
+                         "döntés) a célmappa metaadatok.csv fájljába is menti")
     ap.add_argument("--open-browser", action="store_true",
                     help="rate limit várakozásnál nyissa meg az elbukott videót a böngészőben (nézz meg pár reklámot); "
                          "Enterrel azonnal folytatható")
@@ -1458,6 +1539,7 @@ def main(argv: list[str] | None = None, default_kind: str = "shorts") -> int:
         rate_wait_minutes=args.rate_limit_wait,
         save_log=not args.no_log_file,
         open_browser=args.open_browser,
+        save_metadata=args.save_metadata,
         on_rate_wait=lambda: print("\a", end="", flush=True),  # hangjelzés
         verbose=args.verbose,
     )

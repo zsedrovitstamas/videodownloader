@@ -64,7 +64,7 @@ Jó tudni:
 
 ## Reklámok kiszűrése, csak az edzések
 
-A hosszú videókat a **címük** alapján is szűrheted (a böngészős oldalon a „Szűrés cím alapján” blokk, parancssorban `--include` és `--exclude`):
+A hosszú videókat és a **Shortokat** a **címük** alapján is szűrheted (a böngészős oldalon a „Szűrés cím alapján” blokk, parancssorban `--include` és `--exclude`):
 
 ```
 python long_videos.py @ChrissiGlow --include "edzés*, workout*, training*" --exclude "reklám*, sponsor*, ad, promo*"
@@ -78,7 +78,26 @@ python long_videos.py @ChrissiGlow --include "edzés*, workout*, training*" --ex
 * **Csak listázás** (`--dry-run`): nem tölt le semmit, csak kiírja, melyiket töltené le (`✔ Letöltené`) és melyiket hagyná ki, és miért. **Először ezzel próbáld ki a szólistát**, mert kihagyott videót csak ennek alapján vehetsz észre.
   * **Gyors lista**: csatorna fülénél (Shorts, Videók…) és lejátszási listánál a program **nem kérdezi le külön a videókat**, a címet és a hosszt a listából veszi. Így a listázás néhány kérésből áll, és nem kell videónként várnia. (A „letöltés előtti” szünet, 1–3 mp, bejelentkezve 5–10 mp, listázásnál amúgy sem érvényes.) Ha a **Leírásban és címkékben is keressen** be van jelölve, vagy a `…/playlists` fület listázod, videónként kell lekérdezni, ez lassabb, és bejelentkezve videónként több kérés is megy, mindegyik előtt 1 mp szünettel.
   * A gyors lista **nem ismeri fel** a tagoknak szóló, privát vagy törölt videókat (ezek csak a tényleges letöltésnél derülnek ki), így azokat is kiírhatja „Letöltené”-ként. A korábban elérhetetlennek jelöltek kimaradnak. Ha a lista nem tartalmaz hosszt, `(hossz ismeretlen)` áll a sor végén, mert a percszűrőt ilyenkor nem lehetett alkalmazni.
-* A szűrők a csatorna hosszú videóira és a lejátszási listákra élnek; a Shortokra és az egyenként megadott videókra nem.
+* A szószűrők a csatorna hosszú videóira, **Shorts-fülére** és a lejátszási listákra élnek; az egyenként megadott videókra (és egy konkrét Short linkjére) nem, mert azt kifejezetten kérted. A **legalább X perces** feltétel a Shortokra nem vonatkozik.
+* **Metaadatok mentése** (`--save-metadata`, böngészős oldalon a „Metaadatok mentése” jelölőnégyzet): a teljesen lekérdezett videók adatai (azonosító, link, csatorna, feltöltés dátuma, hossz, nézettség, cím, leírás, címkék, kategória, és hogy letöltésre került-e vagy miért maradt ki) a célmappa `metaadatok.csv` fájljába kerülnek (Excelben megnyitható, UTF-8). Videónként egyszer írja be. Az archívum miatt kihagyott (már letöltött) videókat nem kérdezi le újra, ezért azok nem kerülnek bele.
+
+### Javasolt szólisták (edzésvideók)
+
+Ezek 1705 letöltött edzés-csatornás videó címéből álltak össze. Shortokra a **kihagyó** lista a biztonságosabb, mert a Shortok címe rövid, és a befogadó lista sokat kidobna belőlük; ott inkább a leírásban és címkékben keresést kapcsold be.
+
+Befogadó (a címek ~88%-át beengedi):
+
+```
+workout*, pilates, abs, ab, core, burn*, hiit, cardio, exercise*, routine*, stretch*, yoga, booty, butt, glute*, leg, legs, arm, arms, thigh*, hips, waist*, belly, stomach, squat*, lunge*, plank*, challenge*, tone*, sculpt*, strength*, flat, mobility, flow, shred*, lean, fat, lift*, training, fitness, full body, kickbox*, dumbbell*, weights
+```
+
+Kihagyó (vlogok, receptek, interjúk, szülésélmények, leárazás):
+
+```
+vlog*, haul, recipe*, meal prep, day in my life, days in my life, full day of eating, what i eat*, interview*, birth story, birth stories, surgery, podcast, unboxing, review*, sale, discount*, black friday, sponsored, promo*, giveaway, worth it, launch party
+```
+
+Vigyázz: a `vlog*` a „VLOGMAS” edzésvideókat is kidobja (17 ilyen volt a mintában); ha ezeket kéred, hagyd ki. A hirdetésszavakat a leárazásos címekből vettem; Short-példa nem volt a naplókban.
 
 ## Parancssor
 
@@ -108,7 +127,8 @@ python shorts_downloader.py link1 link2 link3 -o D:\Videok
 | `--cookies-from-browser BÖNGÉSZŐ` | `edge`, `chrome` vagy `firefox` bejelentkezését használja |
 | `--cookies FÁJL` | cookies.txt (Netscape formátum); elsőbbséget élvez |
 | `--with-playlists` | csatorna főoldalánál a lejátszási listákat (`…/playlists`) is végigjárja |
-| `--rate-limit-wait PERC` | rate limit esetén ennyit vár, majd újrapróbálja (alapból 15; a további várakozások dupla hosszúak; 0 = nem vár, leáll) |
+| `--rate-limit-wait PERC` | rate limit esetén ennyit vár, majd újrapróbálja (alapból 30; a további várakozások dupla hosszúak; 0 = nem vár, leáll) |
+| `--save-metadata` | a teljesen lekérdezett videók metaadatait is menti a célmappa `metaadatok.csv` fájljába |
 | `--open-browser` | rate limit várakozásnál megnyitja az elbukott videót a böngészőben (megnézel pár reklámot); Enterrel azonnal folytatható |
 | `--retry-unavailable` | a korábban elérhetetlennek jelölt videókat is újra megpróbálja |
 | `--no-log-file` | ne mentse a naplót fájlba |
@@ -191,13 +211,13 @@ Ha egy videót nem lehet letölteni, mert csak csatorna-tagoknak szól, prémium
 Ha sok videót kérsz le, a YouTube átmenetileg korlátozhatja a kéréseket. Ezt a program a napló szövegéből ismeri fel (angolul: *„This content isn't available, try again later”* / *„rate-limited by YouTube”*, magyar nyelvű válasznál: *„Ez a tartalom nem áll rendelkezésre, próbáld meg újra később”*), és **nem hibaként** számolja, a videót sem jegyzi fel véglegesen elérhetetlennek. Ilyenkor:
 
 * ha **3 videónál egymás után** jön a jelzés, **leáll a letöltéssel, vár, majd újrakezdi** az adott forrást (a letöltöttek kimaradnak, így ott folytatja, ahol abbahagyta);
-* a várakozás **15, 30, 60, 60 perc** (mindig a megelőző dupla, legfeljebb 60 perc), legfeljebb 4-szer; a hátralévő időt a napló és a „Hátra” mező mutatja, a **Leállítás** gombbal bármikor megszakítható;
+* a várakozás **30, 60, 60, 60 perc** (mindig a megelőző dupla, legfeljebb 60 perc), legfeljebb 4-szer egymás után. **Ha egy várakozás után legalább 10 videó lejött, a létra újraindul az elejéről**, így egy hosszú letöltés nem adja fel; csak az eredménytelen várakozások számítanak; a hátralévő időt a napló és a „Hátra” mező mutatja, a **Leállítás** gombbal bármikor megszakítható;
 * ha a 4. várakozás után is korlátoz, **leáll** és szól, hogy várj még egy-két órát, majd indítsd újra;
 * egy-két elszórt jelzésnél nem vár hosszan: a forrás végén 60 mp múlva még kétszer újrapróbálja az elbukott videókat. Ami még így sem sikerült, az összesítésben „átmenetileg elbukott” (nem hiba), a következő futás újra megpróbálja.
 
-**Videó megnézése a várakozás alatt.** Tapasztalat szerint az is segíthet, ha ilyenkor megnyitsz egy videót a böngészőben, és megnézel pár reklámot. Ehhez kapcsold be a **Rate limit esetén nyissa meg az elbukott videót a böngészőben** jelölőnégyzetet (parancssorban `--open-browser`): a program megnyitja az elbukott videót az alapértelmezett böngésződben, hangjelzést ad, a lap címe pedig jelzi a várakozást. Miután megnézted, kattints a **Folytatás most** gombra (parancssorban nyomj Entert): a program azonnal újrakezdi a forrást, friss sütikkel. Ha nem nyomod meg, **kivárja a fenti időt** (15, 30, 60 perc…), és magától folytatja. A nézést a program nem automatizálja: a megnyitás és a nézés a te dolgod.
+**Videó megnézése a várakozás alatt.** Tapasztalat szerint az is segíthet, ha ilyenkor megnyitsz egy videót a böngészőben, és megnézel pár reklámot. Ehhez kapcsold be a **Rate limit esetén nyissa meg az elbukott videót a böngészőben** jelölőnégyzetet (parancssorban `--open-browser`): a program megnyitja az elbukott videót az alapértelmezett böngésződben, hangjelzést ad, a lap címe pedig jelzi a várakozást. Miután megnézted, **zárd be a videó lapját a böngészőben** (nyitva a böngésző megújítja a sütiket, és a letöltő érvénytelent kapna), majd kattints a **Folytatás most** gombra (parancssorban nyomj Entert): a program azonnal újrakezdi a forrást, friss sütikkel. Ha nem nyomod meg, **kivárja a fenti időt** (30, 60 perc…), és magától folytatja. A nézést a program nem automatizálja: a megnyitás és a nézés a te dolgod.
 
-A várakozás alapértéke (15 perc) a böngészős oldal **Sebesség** blokkjában (**Várakozás rate limit után**) vagy a `--rate-limit-wait PERC` kapcsolóval állítható; 0 esetén nem vár, hanem azonnal leáll. A 15–30–60 perces létra a yt-dlp saját tájékoztatásán alapul („akár egy órára korlátozhat”); hogy a YouTube valójában mennyi után enged vissza, az változó. Ha gyakran korlátoz, **kisebb adagokban dolgozz** (**Legfeljebb** mező), és bejelentkezett böngészővel inkább fiókot kímélj (lásd lent).
+A várakozás alapértéke (30 perc) a böngészős oldal **Sebesség** blokkjában (**Várakozás rate limit után**) vagy a `--rate-limit-wait PERC` kapcsolóval állítható; 0 esetén nem vár, hanem azonnal leáll. A 30–60 perces létra (a naplóid szerint a 15 perc gyakran kevés volt, a 30 többnyire elég) a yt-dlp saját tájékoztatásán alapul („akár egy órára korlátozhat”); hogy a YouTube valójában mennyi után enged vissza, az változó. Ha gyakran korlátoz, **kisebb adagokban dolgozz** (**Legfeljebb** mező), és bejelentkezett böngészővel inkább fiókot kímélj (lásd lent).
 
 ## Naplófájlok és az elbukott linkek
 

@@ -119,7 +119,7 @@
     </div>
 
     <details class="filters" open>
-      <summary>Szűrés cím alapján (hosszú videók)</summary>
+      <summary>Szűrés cím alapján (hosszú videók és Shortok)</summary>
       <div class="row">
         <div>
           <label for="include">Csak ezeket a szavakat tartalmazók</label>
@@ -130,9 +130,10 @@
           <input id="exclude" type="text" spellcheck="false" placeholder="reklám*, sponsor*, ad, promo*">
         </div>
       </div>
-      <p class="hint">Vesszővel elválasztva. Kis-/nagybetű és ékezet nem számít. A szó teljes szóra illeszkedik; a végére tett <code>*</code> a szó elejére (<code>edzés*</code> megtalálja az „edzések”, „edzésterv” szavakat is). Ha mindkettő meg van adva, előbb a kihagyás számít. A Shortokra és az egyenként megadott videókra nem vonatkozik.</p>
+      <p class="hint">Vesszővel elválasztva. Kis-/nagybetű és ékezet nem számít. A szó teljes szóra illeszkedik; a végére tett <code>*</code> a szó elejére (<code>edzés*</code> megtalálja az „edzések”, „edzésterv” szavakat is). Ha mindkettő meg van adva, előbb a kihagyás számít. A hosszú videókra és a Shortokra (csatorna-fülek, lejátszási listák) is vonatkozik, az egyenként megadott videókra nem. A Shortok címe rövid, ezért ott inkább a kihagyó listát használd, vagy kapcsold be a leírásban és címkékben keresést.</p>
       <div class="checks">
         <label><input id="searchMeta" type="checkbox"> Leírásban és címkékben is keressen <span class="hint">(lassabb)</span></label>
+        <label><input id="saveMetadata" type="checkbox"> Metaadatok mentése (<code>metaadatok.csv</code>: cím, leírás, címkék, dátum, hossz…)</label>
         <label><input id="dryRun" type="checkbox"> Csak listázás, nem tölt le semmit</label>
       </div>
     </details>
@@ -170,14 +171,14 @@
       <div class="row">
         <div>
           <label for="rateWait">Várakozás rate limit után (perc)</label>
-          <input id="rateWait" type="number" min="0" max="120" step="1" value="15" inputmode="decimal">
-          <p class="hint">Ha a YouTube „rate limitet” jelez, a program ennyit vár, majd újrapróbálja; minden újabb várakozás kétszer hosszabb (15, 30, 60, 60 perc), legfeljebb 4-szer. 0 = nem vár, hanem leáll.</p>
+          <input id="rateWait" type="number" min="0" max="120" step="1" value="30" inputmode="decimal">
+          <p class="hint">Ha a YouTube „rate limitet” jelez, a program ennyit vár, majd újrapróbálja; minden újabb várakozás kétszer hosszabb (30, 60, 60, 60 perc), legfeljebb 4-szer egymás után; ha egy várakozás után sok videó lejön, újraindul az elejéről. 0 = nem vár, hanem leáll.</p>
         </div>
       </div>
       <div class="checks">
         <label><input id="openBrowser" type="checkbox"> Rate limit esetén nyissa meg az elbukott videót a böngészőben</label>
       </div>
-      <p class="hint">Megnézel a megnyitott videóból pár reklámot, utána a <b>Folytatás most</b> gombbal azonnal folytathatod. Ha nem nyomod meg, a program kivárja a fenti időt. Nem automatizálja a nézést: a megnyitás és a nézés a te dolgod.</p>
+      <p class="hint">Megnézel a megnyitott videóból pár reklámot, utána a <b>Folytatás most</b> gombbal azonnal folytathatod. Előbb zárd be a videó lapját a böngészőben (nyitva megújítja a sütiket). Ha nem nyomod meg a gombot, a program kivárja a fenti időt. Nem automatizálja a nézést: a megnyitás és a nézés a te dolgod.</p>
       <p class="hint">Az <code>aria2c</code>-t külön kell telepíteni (Windows: <code>winget install aria2.aria2</code>, utána indítsd újra a letöltőt). Ha nincs telepítve, a program szól, és a normál letöltővel megy tovább. Gyors módban a haladásjelző egy videón belül nem frissül.</p>
     </details>
 
@@ -251,7 +252,7 @@
   const TOKEN = document.querySelector('meta[name=token]').content;
   const DEFAULT_DIR = document.querySelector('meta[name=default-dir]').content;
   const FIELDS = ['links', 'minMinutes', 'limit', 'outDir', 'include', 'exclude', 'fragments', 'rateWait', 'cookiesFile', 'browser'];
-  const CHECKS = ['compat', 'searchMeta', 'dryRun', 'fast', 'playlists', 'retryUnavailable', 'openBrowser'];
+  const CHECKS = ['compat', 'searchMeta', 'dryRun', 'fast', 'playlists', 'retryUnavailable', 'openBrowser', 'saveMetadata'];
 
   async function api(path, body) {
     const opt = body === undefined
@@ -275,6 +276,7 @@
     exclude: $('exclude').value,
     compat: $('compat').checked,
     openBrowser: $('openBrowser').checked,
+    saveMetadata: $('saveMetadata').checked,
     browser: $('browser').value,
     cookiesFile: $('cookiesFile').value.trim(),
     searchMeta: $('searchMeta').checked,
@@ -387,7 +389,7 @@
       const r = document.querySelector('input[name=kind][value="' + f.kind + '"]');
       if (r) r.checked = true;
       $('compat').checked = f.compat !== false;
-      ['searchMeta', 'dryRun', 'fast', 'playlists', 'retryUnavailable'].forEach((k) => { $(k).checked = !!f[k]; });
+      ['searchMeta', 'dryRun', 'fast', 'playlists', 'retryUnavailable', 'openBrowser', 'saveMetadata'].forEach((k) => { $(k).checked = !!f[k]; });
       if (!f.browser && f.edge) $('browser').value = 'edge';   // a korábbi „Edge” jelölőnégyzet átvétele
     } catch (e) { /* hibás mentett adat: marad az alap */ }
   }

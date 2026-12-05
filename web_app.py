@@ -181,7 +181,7 @@ def parse_config(data: dict) -> tuple[list[str], dict]:
         raise ValueError("A párhuzamos darabok száma 1 és 16 között legyen.")
 
     try:
-        rate_wait = float(15 if data.get("rateWait") in (None, "") else data.get("rateWait"))
+        rate_wait = float(30 if data.get("rateWait") in (None, "") else data.get("rateWait"))
     except (TypeError, ValueError):
         raise ValueError("A rate limit utáni várakozás percben megadott szám legyen.") from None
     if not 0 <= rate_wait <= 120:
@@ -214,6 +214,7 @@ def parse_config(data: dict) -> tuple[list[str], dict]:
         "fragments": fragments,
         "rate_wait_minutes": rate_wait,
         "open_browser": bool(data.get("openBrowser")),
+        "save_metadata": bool(data.get("saveMetadata")),
         "multi_connection": bool(data.get("fast")),
         "include_playlists": bool(data.get("playlists")),
         "retry_unavailable": bool(data.get("retryUnavailable")),
