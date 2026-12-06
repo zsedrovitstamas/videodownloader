@@ -27,8 +27,7 @@ from shorts_downloader import BROWSERS, KINDS, Downloader, default_output_dir, p
 
 HERE = Path(__file__).resolve().parent
 PAGE = HERE / "web_ui.html"
-MAX_BODY = 64 * 1024
-MAX_LINKS = 200
+MAX_BODY = 16 * 1024 * 1024  # a kérés felső határa; több ezer link (pl. Reels-lista) is belefér
 MAX_TERMS_LEN = 1000
 
 
@@ -147,8 +146,6 @@ def parse_config(data: dict) -> tuple[list[str], dict]:
     links = parse_links(str(data.get("links", "")))
     if not links:
         raise ValueError("Adj meg legalább egy linket.")
-    if len(links) > MAX_LINKS:
-        raise ValueError(f"Legfeljebb {MAX_LINKS} link adható meg egyszerre.")
 
     kind = data.get("kind", "both")
     if kind not in KINDS:
