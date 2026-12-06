@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="hu">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="token" content="__TOKEN__">
+<meta name="default-dir" content="__DEFAULT_DIR__">
+<title>Média letöltő</title>
+<style nonce="__NONCE__">
+  :root {
+    --bg: #f6f7f9; --card: #ffffff; --text: #1d2330; --muted: #5d6677; --line: #d9dde5;
+    --accent: #2f5fd0; --accent-text: #ffffff; --err: #b3261e; --log-bg: #0f131b; --log-text: #d7dce6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12151c; --card: #1b2029; --text: #e6e9ef; --muted: #98a1b3; --line: #323a49;
+      --accent: #7aa2ff; --accent-text: #10131a; --err: #ff8a80; --log-bg: #0b0e14; --log-text: #d7dce6;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 820px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 1.5rem; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 20px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+  label, legend { font-weight: 600; display: block; margin-bottom: 6px; }
+  .hint { color: var(--muted); font-size: .875rem; margin: 6px 0 0; font-weight: 400; }
+  textarea, input[type=text], select {
+    width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px;
+    background: var(--bg); color: var(--text); font: inherit; }
+  textarea { min-height: 160px; resize: vertical; font-family: ui-monospace, Consolas, monospace; font-size: .85rem; }
+  textarea:focus, input:focus, select:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  fieldset { border: 0; padding: 0; margin: 16px 0 0; }
+  .radios { display: flex; flex-wrap: wrap; gap: 8px; }
+  .radios label { font-weight: 500; margin: 0; display: flex; align-items: center; gap: 6px;
+                  border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; cursor: pointer; }
+  .radios input:checked + span { font-weight: 700; }
+  .checks { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; }
+  .checks label { font-weight: 500; margin: 0; display: flex; align-items: baseline; gap: 8px; }
+  .folder { margin-top: 16px; }
+  details { margin-top: 16px; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px 12px; }
+  details summary { font-weight: 600; cursor: pointer; }
+  details .inner { margin-top: 12px; display: grid; gap: 12px; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
+  button { font: inherit; font-weight: 600; padding: 10px 18px; border-radius: 8px; border: 1px solid var(--line);
+           background: var(--card); color: var(--text); cursor: pointer; }
+  button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .spacer { flex: 1; }
+  progress { width: 100%; height: 10px; accent-color: var(--accent); }
+  #status { margin: 8px 0 0; min-height: 1.5em; overflow-wrap: anywhere; }
+  #count { color: var(--muted); font-size: .875rem; margin: 6px 0 0; }
+  #error { color: var(--err); font-weight: 600; margin: 12px 0 0; }
+  #summary { margin: 8px 0 0; font-weight: 600; white-space: pre-line; }
+  #log { background: var(--log-bg); color: var(--log-text); border-radius: 8px; padding: 12px; margin-top: 12px;
+         height: 360px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+         font: .8rem/1.45 ui-monospace, Consolas, monospace; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Média letöltő</h1>
+  <p class="sub">Zenei felvételek, csoportos (pl. iskolai) képek és videók: Facebook-csoport posztjai, Facebook-videók és Reels, YouTube.</p>
+
+  <section class="card">
+    <label for="links">Linkek</label>
+    <textarea id="links" spellcheck="false" placeholder="https://www.facebook.com/groups/…/posts/…/&#10;https://www.facebook.com/watch/?v=…&#10;https://www.facebook.com/reel/…&#10;https://www.youtube.com/watch?v=…"></textarea>
+    <p id="count"></p>
+    <p class="hint">Soronként egy, vegyesen is. A duplikátumokat kiszűri. Facebook-posztnál a poszt összes képét és a videóját is letölti.</p>
+
+    <fieldset>
+      <legend>Mit töltsön le a videókból?</legend>
+      <div class="radios">
+        <label><input type="radio" name="mode" value="video" checked><span>Videó</span></label>
+        <label><input type="radio" name="mode" value="audio"><span>Csak hang (mp3)</span></label>
+        <label><input type="radio" name="mode" value="both"><span>Videó + mp3</span></label>
+      </div>
+    </fieldset>
+
+    <div class="checks">
+      <label><input id="images" type="checkbox" checked> A posztok képeit is töltse le</label>
+      <label><input id="again" type="checkbox"> A korábban már letöltötteket is töltse le újra</label>
+    </div>
+
+    <div class="folder">
+      <label for="outDir">Célmappa</label>
+      <input id="outDir" type="text" spellcheck="false">
+      <p class="hint">Almappák: <code>Facebook\csoport_…</code> (fájlnév: posztazonosító + sorszám), <code>Facebook\videók</code>, <code>YouTube\&lt;csatorna&gt;</code>.</p>
+    </div>
+
+    <details id="login">
+      <summary>Bejelentkezés (zárt csoporthoz)</summary>
+      <div class="inner">
+        <p class="hint">Nyilvános csoporthoz és videóhoz nem kell. Zárt csoportnál a program a böngésződ Facebook-bejelentkezését használja. Windowson a <b>Firefox</b> működik megbízhatóan (a Chrome és az Edge titkosítja a sütiket, azokat a program nem tudja kiolvasni): jelentkezz be benne a Facebookra. Más böngészőből a „Get cookies.txt LOCALLY” bővítménnyel exportálhatsz cookies.txt fájlt.</p>
+        <div>
+          <label for="browser">Böngésző</label>
+          <select id="browser">
+            <option value="">nincs (nyilvános tartalom)</option>
+            <option value="firefox">Firefox</option>
+            <option value="edge">Edge</option>
+            <option value="chrome">Chrome</option>
+          </select>
+        </div>
+        <div>
+          <label for="cookiesFile">vagy cookies.txt fájl</label>
+          <input id="cookiesFile" type="text" spellcheck="false" placeholder="C:\Users\Te\Downloads\cookies.txt">
+        </div>
+      </div>
+    </details>
+
+    <div class="checks">
+      <label><input id="verbose" type="checkbox"> Részletes napló (hibakereséshez)</label>
+    </div>
+
+    <div class="actions">
+      <button id="start" class="primary" type="button">Letöltés indítása</button>
+      <button id="stop" type="button" disabled>Megszakítás</button>
+      <span class="spacer"></span>
+      <button id="open" type="button">Mappa megnyitása</button>
+    </div>
+    <p id="error" role="alert" hidden></p>
+  </section>
+
+  <section class="card">
+    <progress id="bar" max="100" value="0"></progress>
+    <p id="status" aria-live="polite">Készen áll.</p>
+    <p id="summary" hidden></p>
+    <div id="log" role="log" aria-label="Napló" tabindex="0"></div>
+  </section>
+</main>
+
+<script nonce="__NONCE__">
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const TOKEN = document.querySelector('meta[name=token]').content;
+  const DEFAULT_DIR = document.querySelector('meta[name=default-dir]').content;
+  const KEY = 'media-downloader';
+  const FIELDS = ['links', 'outDir', 'browser', 'cookiesFile'];
+  const CHECKS = ['images', 'again', 'verbose'];
+
+  async function api(path, body) {
+    const opt = body === undefined
+      ? { headers: { 'X-Token': TOKEN } }
+      : { method: 'POST', headers: { 'X-Token': TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+    const r = await fetch(path, opt);
+    let data = {};
+    try { data = await r.json(); } catch (e) { /* nem JSON */ }
+    if (!r.ok) throw new Error(data.error || ('Hiba (' + r.status + ')'));
+    return data;
+  }
+
+  const mode = () => document.querySelector('input[name=mode]:checked').value;
+  const form = () => {
+    const f = { mode: mode() };
+    FIELDS.forEach((k) => { f[k] = $(k).value.trim(); });
+    CHECKS.forEach((k) => { f[k] = $(k).checked; });
+    f.outDir = f.outDir || DEFAULT_DIR;
+    return f;
+  };
+  function save() {
+    try { localStorage.setItem(KEY, JSON.stringify(form())); } catch (e) { /* privát mód */ }
+  }
+  function restore() {
+    let d = {};
+    try { d = JSON.parse(localStorage.getItem(KEY) || '{}'); } catch (e) { /* sérült */ }
+    FIELDS.forEach((k) => { if (typeof d[k] === 'string') $(k).value = d[k]; });
+    CHECKS.forEach((k) => { if (typeof d[k] === 'boolean') $(k).checked = d[k]; });
+    const r = document.querySelector('input[name=mode][value="' + d.mode + '"]');
+    if (r) r.checked = true;
+    if (!$('outDir').value) $('outDir').value = DEFAULT_DIR;
+    if ($('browser').value || $('cookiesFile').value) $('login').open = true;
+  }
+  function countLinks() {
+    const m = $('links').value.match(/https?:\/\/\S+/gi) || [];
+    const n = new Set(m.map((u) => u.replace(/\/+$/, ''))).size;
+    $('count').textContent = n ? n + ' egyedi link' : '';
+  }
+  function showError(msg) {
+    $('error').textContent = msg;
+    $('error').hidden = !msg;
+  }
+
+  let since = 0, run = -1, wasRunning = false, timer = null;
+  function render(s) {
+    if (s.run !== run) { $('log').textContent = ''; run = s.run; since = 0; }
+    if (s.lines.length) {
+      const log = $('log');
+      const stick = log.scrollTop + log.clientHeight >= log.scrollHeight - 40;
+      log.textContent += s.lines.join('\n') + '\n';
+      if (stick) log.scrollTop = log.scrollHeight;
+    }
+    since = s.next;
+    $('bar').value = s.pct;
+    $('status').textContent = s.status;
+    $('start').disabled = s.running;
+    $('stop').disabled = !s.running;
+    const sum = $('summary');
+    sum.hidden = !(s.result && !s.running);
+    if (!sum.hidden) sum.textContent = s.result.text;
+    wasRunning = s.running;
+  }
+  async function poll() {
+    try {
+      render(await api('/api/status?since=' + since + '&run=' + run));
+      if ($('error').textContent.startsWith('A szerverrel')) showError('');
+    } catch (e) {
+      showError('A szerverrel megszakadt a kapcsolat: ' + e.message);
+    }
+    timer = setTimeout(poll, wasRunning ? 800 : 2000);
+  }
+
+  $('start').addEventListener('click', async () => {
+    showError('');
+    save();
+    try {
+      await api('/api/start', form());
+      clearTimeout(timer);
+      poll();
+    } catch (e) { showError(e.message); }
+  });
+  $('stop').addEventListener('click', async () => {
+    try { await api('/api/cancel', {}); } catch (e) { showError(e.message); }
+  });
+  $('open').addEventListener('click', async () => {
+    showError('');
+    try { await api('/api/open-folder', { outDir: form().outDir }); } catch (e) { showError(e.message); }
+  });
+  [...FIELDS, ...CHECKS].forEach((k) => $(k).addEventListener('change', save));
+  document.querySelectorAll('input[name=mode]').forEach((r) => r.addEventListener('change', save));
+  $('links').addEventListener('input', countLinks);
+
+  restore();
+  countLinks();
+  poll();
+})();
+</script>
+</body>
+</html>

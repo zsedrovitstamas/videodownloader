@@ -2,3 +2,5 @@
 yt-dlp[default]
 # beépített ffmpeg, ha a gépen nincs telepítve
 imageio-ffmpeg
+# Facebook-posztok képei (media_downloader.py)
+gallery-dl
