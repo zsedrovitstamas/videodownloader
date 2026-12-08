@@ -780,7 +780,8 @@ class Downloader:
                 {
                     "key": "MetadataParser",
                     "when": "pre_process",
-                    "actions": [(MetadataParserPP.interpretter, "%(title)s\n%(description)s", FB_GENERIC_TITLE),
+                    "actions": [(MetadataParserPP.interpretter, "%(title)s", r"(?P<fb_generic>\AFacebook\Z)"),
+                                (MetadataParserPP.interpretter, "%(title)s\n%(description)s", FB_GENERIC_TITLE),
                                 (MetadataParserPP.replacer, "title", FB_TITLE_STATS, r"\1"),
                                 (MetadataParserPP.replacer, "title", TRAILING_HASHTAGS, "")],
                 }
@@ -909,6 +910,9 @@ class Downloader:
             return None
         title = re.sub(FB_TITLE_STATS, r"\1", title)  # Facebook: a statisztika és a feltöltő neve ne számítson
         parts = [title]
+        if info.get("fb_generic"):
+            # a Facebook csak az általános „Facebook” címet adta: a leírás egésze számít a döntésnél
+            parts.append(info.get("description") or "")
         if self.search_meta and not incomplete:  # ezek csak a teljes lekérdezés után ismertek
             parts += [info.get("description") or "", " ".join(info.get("tags") or []),
                       " ".join(info.get("categories") or [])]
