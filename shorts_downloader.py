@@ -14,6 +14,8 @@ A grafikus (tkinter) felület a shorts_gui.py fájlban van; mind ugyanezt a moto
 from __future__ import annotations
 
 import argparse
+import base64
+import json
 import re
 import shutil
 import sys
@@ -29,6 +31,7 @@ from urllib.parse import ParseResult, parse_qs, urlencode, urlparse, urlunparse
 
 import yt_dlp
 from yt_dlp.cookies import CookieLoadError
+from yt_dlp.postprocessor.common import PostProcessor
 from yt_dlp.postprocessor.metadataparser import MetadataParserPP
 from yt_dlp.utils import DownloadCancelled, MaxDownloadsReached
 
@@ -364,6 +367,34 @@ def _fb_video_id(url: str) -> str | None:
     """A Facebook-link videóazonosítója (a yt-dlp archívumában „facebook AZONOSÍTÓ” néven), ha egyértelmű."""
     m = _FB_VIDEO_ID.search(url)
     return m.group(1) if m else None
+
+
+def _fb_asset_age_days(info: dict) -> int | None:
+    """A Facebook-videó CDN-linkjének „efg” paraméterében (base64 JSON) szerepel az „asset_age_days”: hány napja töltötték fel."""
+    for fmt in info.get("formats") or []:
+        try:
+            token = parse_qs(urlparse(fmt.get("url") or "").query).get("efg", [""])[0]
+            data = json.loads(base64.urlsafe_b64decode(token + "=" * (-len(token) % 4)))
+            days = data.get("asset_age_days")
+            if isinstance(days, int) and days >= 0:
+                return days
+        except (ValueError, TypeError, KeyError, AttributeError):
+            continue
+    return None
+
+
+class _FbDatePP(PostProcessor):
+    """Ha a Facebook nem ad feltöltési dátumot (szegényes oldal), a CDN-link korából becsüli (±1 nap)."""
+
+    def run(self, info):
+        if str(info.get("extractor_key") or "").startswith("Facebook") and not (
+                info.get("upload_date") or info.get("timestamp") or info.get("release_date")):
+            days = _fb_asset_age_days(info)
+            if days is not None:
+                ts = int(info.get("epoch") or time.time()) - days * 86400
+                info["timestamp"] = ts
+                info["upload_date"] = time.strftime("%Y%m%d", time.gmtime(ts))
+        return [], info
 
 
 def is_facebook_url(url: str) -> bool:
@@ -1299,6 +1330,7 @@ class Downloader:
             try:
                 with yt_dlp.YoutubeDL(self.build_options(summary, target)) as ydl:
                     self._ydl = ydl
+                    ydl.add_post_processor(_FbDatePP(), when="pre_process")
                     try:
                         ydl.download([target.url])
                     except (_RestartNeeded, _RateLimited):  # a DownloadCancelled alosztályai, ezért előbb kell
