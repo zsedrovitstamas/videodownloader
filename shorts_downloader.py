@@ -467,8 +467,8 @@ class _Logger:
         self._local_hint_shown = False
         self._bot_hint_shown = False
         self._cookie_hint_shown = False
-        self._fb_hint_shown = False
-        self.fb_session_ok = False  # volt már sikeres Facebook-letöltés/-találat: a bejelentkezés tehát működik
+        self.shared_hints: set[str] = set()
+        self.on_fb_auth: Callable[[str], None] | None = None  # (videó-azonosító): a Facebook bejelentkezést kér
         self._skips: dict[str, int] = {}
 
     # -- kimenet --------------------------------------------------------------
@@ -566,9 +566,6 @@ class _Logger:
             return
 
         reason = classify_unavailable(text) if vid else None
-        if vid and not reason and self.fb_session_ok and msg.startswith("[facebook") and _FB_AUTH.search(msg):
-            # a bejelentkezés más videóknál működik, ez a videó korhat-/azonosítás-védett: nem érdemes újra próbálni
-            reason = "Facebook: korhatáros / külön igazolást kér"
         if vid and reason:
             # nem valódi hiba: a videó tartósan nem tölthető le. Feljegyezzük, hogy legközelebb ne próbálkozzunk.
             self.summary.unavailable += 1
@@ -583,8 +580,10 @@ class _Logger:
 
         self.summary.errors += 1
         self.log("✖ " + msg)
-        if msg.startswith("[facebook") and _FB_AUTH.search(msg) and not self._fb_hint_shown:
-            self._fb_hint_shown = True
+        if vid and msg.startswith("[facebook") and _FB_AUTH.search(msg) and self.on_fb_auth:
+            self.on_fb_auth(vid)
+        if msg.startswith("[facebook") and _FB_AUTH.search(msg) and "fb_auth" not in self.shared_hints:
+            self.shared_hints.add("fb_auth")  # futásonként egyszer (a naplózó forrásonként új)
             self.log(HINT_FB_AUTH if has_curl_cffi() else HINT_FB_AUTH + " " + HINT_CURL_CFFI)
         if vid and self.on_video_failed:
             self.on_video_failed(vid)
@@ -651,7 +650,8 @@ class Downloader:
         self._last_rl_vid: str | None = None
         self._log_file = None
         self.log_path: Path | None = None  # az utolsó futás naplófájlja
-        self._fb_ok = False  # volt sikeres Facebook-videó ebben a futásban (vagy korábban az archívumban)
+        self._shared_hints: set[str] = set()
+        self._fb_auth_links: dict[str, str] = {}  # a Facebook által bejelentkezést kérő videók: azonosító -> link
         self._fb_done: set[str] = set()  # az archívumból: már letöltött Facebook-azonosítók
         self._pre_skipped = 0
         self._last_filter_key: tuple | None = None
@@ -743,7 +743,8 @@ class Downloader:
             on_unavailable=self._on_unavailable, on_auth_problem=self._on_auth_problem,
             on_local_error=self._on_local_error, on_rate_limit=self._on_rate_limit,
             on_soft_fail=self._on_soft_fail, on_video_failed=self._on_video_failed)
-        self._logger.fb_session_ok = self._fb_ok
+        self._logger.on_fb_auth = self._on_fb_auth
+        self._logger.shared_hints = self._shared_hints
         return self._logger
 
     # -- yt-dlp beállítások -------------------------------------------------
@@ -1393,6 +1394,36 @@ class Downloader:
         except OSError:
             pass
 
+    FB_AUTH_FILE = "facebook_bejelentkezest_kero_linkek.txt"
+
+    def _on_fb_auth(self, vid: str) -> None:
+        url = getattr(self, "_cur_target_url", "")
+        self._fb_auth_links[vid] = url if _fb_video_id(url) == vid else f"https://www.facebook.com/reel/{vid}"
+
+    def _write_fb_auth_links(self, summary: "Summary") -> None:
+        """A Facebook által korhatár-/bejelentkezés-igazolást kérő linkek egy fájlba (kézzel, böngészőből letölthetők)."""
+        if not self._fb_auth_links:
+            return
+        path = self.out_dir / self.FB_AUTH_FILE
+        links: dict[str, str] = {}
+        try:
+            for line in path.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if line and (vid := _fb_video_id(line)):
+                    links[vid] = line
+        except OSError:
+            pass
+        links.update(self._fb_auth_links)
+        links = {v: u for v, u in links.items()
+                 if v not in self._fb_done and not any(f"[{v}]" in d for d in summary.downloaded)}
+        try:
+            if links:
+                path.write_text("\n".join(links.values()) + "\n", encoding="utf-8")
+                self.log(f"📝 A Facebook által bejelentkezést/korhatár-igazolást kérő linkek: {path} ({len(links)} db) – "
+                         "ezek böngészőből kézzel is letölthetők.")
+        except OSError:
+            pass
+
     def _flush_pre_skipped(self) -> None:
         if self._pre_skipped:
             self.log(f"↷ Kihagyva: {self._pre_skipped} már letöltött Facebook-link (kérés nélkül)")
@@ -1409,7 +1440,6 @@ class Downloader:
                     self._fb_done.add(parts[1])
         except OSError:
             pass
-        self._fb_ok = bool(self._fb_done)
 
     RESTART_PAUSE = 10  # másodperc az újraindítás előtt (a böngésző kiírhatja az új sütiket)
 
@@ -1461,6 +1491,8 @@ class Downloader:
         self._reset_stats()
         self._seq_fragments, self._local_failed, self._vid_urls = False, [], {}
         self._unresolved_links = {}
+        self._fb_auth_links = {}
+        self._shared_hints = set()
         self._err_ids = set()
         self._curl_warned = False
         self.out_dir.mkdir(parents=True, exist_ok=True)
@@ -1528,11 +1560,10 @@ class Downloader:
                     self._pre_skipped += 1
                     continue
                 self._flush_pre_skipped()
-                before = len(summary.downloaded)
+                self._cur_target_url = target.url
                 self._run_target(target, summary)
-                if fb_id and len(summary.downloaded) > before:
-                    self._fb_ok = True
         self._flush_pre_skipped()
+        self._write_fb_auth_links(summary)
         self._write_failed_links(summary)
         if self._cancelled:
             summary.cancelled = True
