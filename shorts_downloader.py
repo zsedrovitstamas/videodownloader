@@ -355,6 +355,15 @@ def has_curl_cffi() -> bool:
         return False
 
 
+_FB_VIDEO_ID = re.compile(r"facebook\.com/(?:reel/|[^?#]*?/videos/(?:[^/?#]+/)?|watch/?\?(?:[^#]*&)?v=)(\d+)", re.I)
+
+
+def _fb_video_id(url: str) -> str | None:
+    """A Facebook-link videóazonosítója (a yt-dlp archívumában „facebook AZONOSÍTÓ” néven), ha egyértelmű."""
+    m = _FB_VIDEO_ID.search(url)
+    return m.group(1) if m else None
+
+
 def is_facebook_url(url: str) -> bool:
     host = urlparse(url).netloc.lower()
     return host == "fb.watch" or host == "facebook.com" or host.endswith(".facebook.com")
@@ -459,6 +468,7 @@ class _Logger:
         self._bot_hint_shown = False
         self._cookie_hint_shown = False
         self._fb_hint_shown = False
+        self.fb_session_ok = False  # volt már sikeres Facebook-letöltés/-találat: a bejelentkezés tehát működik
         self._skips: dict[str, int] = {}
 
     # -- kimenet --------------------------------------------------------------
@@ -556,10 +566,14 @@ class _Logger:
             return
 
         reason = classify_unavailable(text) if vid else None
+        if vid and not reason and self.fb_session_ok and msg.startswith("[facebook") and _FB_AUTH.search(msg):
+            # a bejelentkezés más videóknál működik, ez a videó korhat-/azonosítás-védett: nem érdemes újra próbálni
+            reason = "Facebook: korhatáros / külön igazolást kér"
         if vid and reason:
             # nem valódi hiba: a videó tartósan nem tölthető le. Feljegyezzük, hogy legközelebb ne próbálkozzunk.
             self.summary.unavailable += 1
-            link = f" https://www.youtube.com/watch?v={vid}" if msg.startswith("[youtube]") else ""
+            link = (f" https://www.youtube.com/watch?v={vid}" if msg.startswith("[youtube]")
+                    else f" https://www.facebook.com/watch/?v={vid}" if msg.startswith("[facebook") else "")
             self.log(f"⊘ Nem tölthető le ({reason}): {vid}{link} – a következő futásoknál kihagyom.")
             if self.verbose:
                 self.log("   " + msg)
@@ -569,7 +583,7 @@ class _Logger:
 
         self.summary.errors += 1
         self.log("✖ " + msg)
-        if msg.startswith("[facebook]") and _FB_AUTH.search(msg) and not self._fb_hint_shown:
+        if msg.startswith("[facebook") and _FB_AUTH.search(msg) and not self._fb_hint_shown:
             self._fb_hint_shown = True
             self.log(HINT_FB_AUTH if has_curl_cffi() else HINT_FB_AUTH + " " + HINT_CURL_CFFI)
         if vid and self.on_video_failed:
@@ -637,6 +651,10 @@ class Downloader:
         self._last_rl_vid: str | None = None
         self._log_file = None
         self.log_path: Path | None = None  # az utolsó futás naplófájlja
+        self._fb_ok = False  # volt sikeres Facebook-videó ebben a futásban (vagy korábban az archívumban)
+        self._fb_done: set[str] = set()  # az archívumból: már letöltött Facebook-azonosítók
+        self._pre_skipped = 0
+        self._last_filter_key: tuple | None = None
         self._logger: _Logger | None = None  # az éppen futó forrás naplózója (a felgyűlt „kihagyva” sorokhoz)
         self.progress = progress or (lambda pct, text: None)
         # Rate limit (a YouTube korlátoz) esetén ennyi percet vár először; utána duplázza, legfeljebb egy óráig.
@@ -725,6 +743,7 @@ class Downloader:
             on_unavailable=self._on_unavailable, on_auth_problem=self._on_auth_problem,
             on_local_error=self._on_local_error, on_rate_limit=self._on_rate_limit,
             on_soft_fail=self._on_soft_fail, on_video_failed=self._on_video_failed)
+        self._logger.fb_session_ok = self._fb_ok
         return self._logger
 
     # -- yt-dlp beállítások -------------------------------------------------
@@ -1237,10 +1256,16 @@ class Downloader:
         self._count, self._vid_id = 0, None  # az új forrásnál újraindul a számláló
         extra = f", legalább {self.min_minutes:g} perces" if self._active_min else ""
         self.log(f"▶ {target.folder}{extra}: {target.url}")
-        if self._apply_words and self.include:
-            self.log("  csak ezeket tartalmazza: " + ", ".join(t for t, _ in self.include))
-        if self._apply_words and self.exclude:
-            self.log("  ezeket nem tartalmazhatja: " + ", ".join(t for t, _ in self.exclude))
+        if self._apply_words and (self.include or self.exclude):
+            key = (tuple(t for t, _ in self.include), tuple(t for t, _ in self.exclude))
+            if key == self._last_filter_key:  # ugyanaz a szűrő, mint az előző forrásnál: nem ismételjük
+                self.log("  (a szűrők ugyanazok, mint fent)")
+            else:
+                self._last_filter_key = key
+                if self.include:
+                    self.log("  csak ezeket tartalmazza: " + ", ".join(t for t, _ in self.include))
+                if self.exclude:
+                    self.log("  ezeket nem tartalmazhatja: " + ", ".join(t for t, _ in self.exclude))
         # listázásnál nem kérdezzük le külön a videókat (gyors, kíméli a YouTube-ot), kivéve ha a leírásban/címkékben
         # is keresni kell, vagy a bejegyzések maguk is listák (…/playlists)
         self._dry_seen = set()
@@ -1368,6 +1393,24 @@ class Downloader:
         except OSError:
             pass
 
+    def _flush_pre_skipped(self) -> None:
+        if self._pre_skipped:
+            self.log(f"↷ Kihagyva: {self._pre_skipped} már letöltött Facebook-link (kérés nélkül)")
+            self._pre_skipped = 0
+
+    def _load_fb_done(self) -> None:
+        self._fb_done = set()
+        if not self.use_archive:
+            return
+        try:
+            for line in (self.out_dir / "letoltott_azonositok.txt").read_text(encoding="utf-8").splitlines():
+                parts = line.split()
+                if len(parts) == 2 and parts[0] in ("facebook", "facebookreel"):
+                    self._fb_done.add(parts[1])
+        except OSError:
+            pass
+        self._fb_ok = bool(self._fb_done)
+
     RESTART_PAUSE = 10  # másodperc az újraindítás előtt (a böngésző kiírhatja az új sütiket)
 
     def _handle_stale(self, restarts: int) -> bool:
@@ -1423,6 +1466,7 @@ class Downloader:
         self.out_dir.mkdir(parents=True, exist_ok=True)
         self._load_unavailable()
         self._load_meta_ids()
+        self._load_fb_done()
         if not find_ffmpeg():
             self.log("⚠ Nincs ffmpeg: a legjobb minőség (külön videó+hang) nem fűzhető össze, "
                      "ezért csak az egyben elérhető formátum tölthető le. Lásd a README-t.")
@@ -1477,7 +1521,18 @@ class Downloader:
                     self._curl_warned = True
                     self.log("⚠ Facebook-link: hiányzik a curl_cffi csomag (böngészőutánzás), ezért a Facebook egyes "
                              "videóknál bejelentkezést vagy korhatár-igazolást kérhet akkor is, ha be vagy lépve. " + HINT_CURL_CFFI)
+                fb_id = _fb_video_id(target.url) if is_facebook_url(target.url) else None
+                if fb_id and fb_id in self._fb_done:
+                    # már letöltve: kérés nélkül kihagyjuk (kíméli a fiókot, és nem tölti tele a naplót)
+                    summary.skipped += 1
+                    self._pre_skipped += 1
+                    continue
+                self._flush_pre_skipped()
+                before = len(summary.downloaded)
                 self._run_target(target, summary)
+                if fb_id and len(summary.downloaded) > before:
+                    self._fb_ok = True
+        self._flush_pre_skipped()
         self._write_failed_links(summary)
         if self._cancelled:
             summary.cancelled = True
