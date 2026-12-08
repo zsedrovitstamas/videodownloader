@@ -16,6 +16,9 @@ if not exist ".venv\Scripts\python.exe" (
 
 ".venv\Scripts\python.exe" -m pip install -q -U -r requirements.txt
 if errorlevel 1 echo Figyelem: a frissites nem sikerult, a meglevo verzioval folytatom.
+rem A Facebook bongeszoutanzast var (curl_cffi); kulon lepes, hogy a hibaja ne akassza meg a tobbi frissitest.
+".venv\Scripts\python.exe" -m pip install -q -U "yt-dlp[curl-cffi]"
+if errorlevel 1 echo Figyelem: a curl_cffi nem telepitheto, a Facebook egyes videoi hibat adhatnak.
 
 echo A bongeszo hamarosan megnyilik. Leallitas: zard be ezt az ablakot.
 ".venv\Scripts\python.exe" web_app.py

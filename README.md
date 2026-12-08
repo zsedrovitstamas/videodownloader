@@ -59,6 +59,9 @@ Ha a könyvjelző nem működik (a Facebook védelme blokkolhatja), a blokkban l
 Jó tudni:
 * Ezt a segédet kamu „Facebook” oldalon próbáltam ki (végtelen görgetés, zajos linkek, szigorú Trusted Types és stílus-CSP mellett), **a valódi Facebookon nem**, mert innen nem érhető el. A Facebook oldalszerkezete változhat; ha a panel 0 linket talál, szólj.
 * Néhány Reels csak bejelentkezve tölthető le: ilyenkor használd a **Bejelentkezés** blokkot (lásd a Hibaelhárításban).
+* **curl_cffi (böngészőutánzás).** A Facebook a yt-dlp-től böngészőutánzást vár. Ha a naplóban `The extractor is attempting impersonation, but none of these impersonate targets are available: chrome-99` áll, akkor hiányzik a `curl_cffi` csomag, és a Facebook egyes videóknál (pl. „This video is age-restricted and requires authentication”) akkor is bejelentkezést kérhet, ha be vagy lépve. Javítás: `.venv\Scripts\python.exe -m pip install -U "yt-dlp[curl-cffi]"` (a `start_web.bat` ezt indításkor magától megteszi). A program Facebook-linknél figyelmeztet, ha hiányzik. Ezzel a kiegészítővel a yt-dlp listájában megjelenik a `Chrome-99` célpont (ezt a sandboxban ellenőriztem; a valódi Facebookon nem tudtam kipróbálni).
+* **Korhatáros videók:** ha a curl_cffi telepítése után is marad egy-két ilyen hiba, az a fiókodtól függ (a Facebook azt a videót az adott fióknak nem adja ki). Ellenőrizd, hogy a böngészőben megnyitva megnézhető-e.
+* **Fájlnevek:** a Facebook-címek elején a statisztika („373 E megtekintés · 10 E reakció |”) és a végén a feltöltő neve („| Olesia Shevchuk”) lemarad a fájlnévből; a felirat marad (200 karakterre vágva).
 * A Facebook letöltések szűrői (perc, szavak) nem érvényesek: az egyenként megadott linkeket mindig letölti.
 * A `fb.watch` és a `/share/…` rövid linkeket a program az átirányítás követésével próbálja letölteni; ezt nem tudtam kipróbálni.
 

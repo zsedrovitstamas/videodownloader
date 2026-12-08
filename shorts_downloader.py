@@ -67,6 +67,7 @@ _NOISE_WARN = re.compile(
     r"YouTube said: INFO", re.I)
 
 # Ártalmatlan hibasor (pl. az ffmpeg indexképes lépése): a videó ettől még elkészül
+_FB_AUTH = re.compile(r"age-restricted and requires authentication|requires authentication", re.I)
 _NOISE_ERR = re.compile(r"Did not get any data blocks", re.I)
 
 # Helyi fájlhiba letöltés közben (Windowson víruskereső, OneDrive vagy zárolás okozhatja):
@@ -123,7 +124,22 @@ class _RateLimited(DownloadCancelled):
     """A YouTube korlátoz: várni kell, majd az aktuális forrást újra kell kezdeni."""
 
 
+# Facebook-címek: „373 E megtekintés · 10 E reakció | felirat | Feltöltő” -> „felirat”
+_FB_STAT = (r"\d[\d.,\s]*\s*(?:[EMKB]|ezer|millió)?\s*(?:megtekintés|megosztás|hozzászólás|reakció|"
+            r"views?|reactions?|comments?|shares?|plays?)")
+FB_TITLE_STATS = rf"^\s*{_FB_STAT}(?:\s*·\s*{_FB_STAT})*\s*\|\s*(.*?)(?:\s*\|\s*[^|]+)?$"
+
 BROWSERS = ("edge", "chrome", "firefox")
+
+HINT_CURL_CFFI = (
+    "A Facebook böngészőutánzást vár, ehhez telepítened kell a curl_cffi csomagot: "
+    "python -m pip install -U \"yt-dlp[curl-cffi]\" (a start_web.bat ezt indításkor megteszi)."
+)
+HINT_FB_AUTH = (
+    "ℹ A Facebook ennél a videónál bejelentkezést (vagy korhatár-igazolást) kér. Ellenőrizd, hogy a Bejelentkezés "
+    "blokkban az a böngésző van kiválasztva, amelyikbe a Facebookra beléptél, és hogy ott a videó megnyitva "
+    "megnézhető-e. Egy-egy korhatáros videó a fiókodtól függően hibát adhat akkor is, ha a többi megy."
+)
 
 HINT_BOT_NO_COOKIES = (
     "ℹ A YouTube bot-ellenőrzést kér (bejelentkezés kell hozzá). Megoldás: válaszd ki a „Böngésző "
@@ -329,6 +345,20 @@ def has_ejs() -> bool:
         return False
 
 
+def has_curl_cffi() -> bool:
+    """A Facebook a yt-dlp-től böngészőutánzást (impersonation) vár; ehhez kell a curl_cffi csomag."""
+    import importlib.util
+    try:
+        return importlib.util.find_spec("curl_cffi") is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def is_facebook_url(url: str) -> bool:
+    host = urlparse(url).netloc.lower()
+    return host == "fb.watch" or host == "facebook.com" or host.endswith(".facebook.com")
+
+
 def find_aria2c() -> str | None:
     """Több kapcsolatos (gyors) letöltéshez; külön telepítendő (winget install aria2.aria2)."""
     return shutil.which("aria2c")
@@ -427,6 +457,7 @@ class _Logger:
         self._local_hint_shown = False
         self._bot_hint_shown = False
         self._cookie_hint_shown = False
+        self._fb_hint_shown = False
         self._skips: dict[str, int] = {}
 
     # -- kimenet --------------------------------------------------------------
@@ -537,6 +568,9 @@ class _Logger:
 
         self.summary.errors += 1
         self.log("✖ " + msg)
+        if msg.startswith("[facebook]") and _FB_AUTH.search(msg) and not self._fb_hint_shown:
+            self._fb_hint_shown = True
+            self.log(HINT_FB_AUTH if has_curl_cffi() else HINT_FB_AUTH + " " + HINT_CURL_CFFI)
         if vid and self.on_video_failed:
             self.on_video_failed(vid)
         if _LOCAL_ERR.search(msg):
@@ -639,6 +673,7 @@ class Downloader:
         self._dry_seen: set = set()  # listázásnál már kiírt videók (a duplikált szűrő-hívások ellen)
         self._seq_fragments = False  # helyi fájlhiba után: a darabokat egyesével tölti
         self._local_failed: list[str] = []  # helyi fájlhiba miatt elbukott videók (újrapróbáljuk)
+        self._curl_warned = False
         self._err_ids: set[str] = set()  # hibaként számolt videók (ha később letöltődnek, a hiba visszavonódik)
         self._unresolved_links: dict[str, str] = {}  # átmenetileg elbukott videók: azonosító -> link
         self._vid_urls: dict[str, str] = {}  # videó-azonosító -> link (az újrapróbáláshoz)
@@ -722,7 +757,8 @@ class Downloader:
                 {
                     "key": "MetadataParser",
                     "when": "pre_process",
-                    "actions": [(MetadataParserPP.replacer, "title", TRAILING_HASHTAGS, "")],
+                    "actions": [(MetadataParserPP.replacer, "title", FB_TITLE_STATS, r"\1"),
+                                (MetadataParserPP.replacer, "title", TRAILING_HASHTAGS, "")],
                 }
             ],
         }
@@ -865,6 +901,7 @@ class Downloader:
     def _reset_stats(self) -> None:
         self._count = 0  # az adott forrásból eddig elkezdett videók száma
         self._vid_id: str | None = None
+        self._vid_res = ""  # a most töltődő videó képfolyamának felbontása
         self._vid_title = ""
         self._vid_done = 0  # a jelenlegi videó már kész adatfolyamainak bájtjai (kép, hang)
         self._vid_expected = 0  # a videó becsült teljes mérete
@@ -1104,6 +1141,7 @@ class Downloader:
             self._forget_unavailable(vid)
         self._vid_done = self._cur_bytes = 0
         self._vid_streams_done = 0
+        self._vid_res = ""
         self._vid_pct = 0.0
         self._vid_t0 = time.monotonic()
         if self._t_first is None:
@@ -1123,6 +1161,8 @@ class Downloader:
             raise DownloadCancelled()
         info = d.get("info_dict") or {}
         self._begin_video(info)  # a szűrő már meghívhatta; ilyenkor nem csinál semmit
+        if info.get("vcodec") not in (None, "none") and info.get("resolution") not in (None, "", "audio only"):
+            self._vid_res = info["resolution"]  # a képfolyam felbontása; a hangfolyam adata ezt nem írhatja felül
         title = self._vid_title
         prefix = self._prefix()
 
@@ -1162,7 +1202,7 @@ class Downloader:
                 video_avg = self._vid_done / elapsed if elapsed > 0.5 else None
                 if video_avg:  # a rövid letöltéseknél (nincs 1,5 mp feletti mérés) ez adja a csúcsot
                     self._peak = max(self._peak, video_avg)
-                res = info.get("resolution") or ""
+                res = self._vid_res or info.get("resolution") or ""
                 detail = ", ".join(x for x in (res, fmt_size(self._vid_done), fmt_speed(video_avg) if video_avg else "") if x)
                 self.log(f"   ↳ {detail}")
                 self.progress(100, f"{prefix}{title[:50]} – feldolgozás…")
@@ -1376,6 +1416,7 @@ class Downloader:
         self._seq_fragments, self._local_failed, self._vid_urls = False, [], {}
         self._unresolved_links = {}
         self._err_ids = set()
+        self._curl_warned = False
         self.out_dir.mkdir(parents=True, exist_ok=True)
         self._load_unavailable()
         self._load_meta_ids()
@@ -1429,6 +1470,10 @@ class Downloader:
                     break
                 if self._fatal:
                     break
+                if is_facebook_url(target.url) and not self._curl_warned and not has_curl_cffi():
+                    self._curl_warned = True
+                    self.log("⚠ Facebook-link: hiányzik a curl_cffi csomag (böngészőutánzás), ezért a Facebook egyes "
+                             "videóknál bejelentkezést vagy korhatár-igazolást kérhet akkor is, ha be vagy lépve. " + HINT_CURL_CFFI)
                 self._run_target(target, summary)
         self._write_failed_links(summary)
         if self._cancelled:
