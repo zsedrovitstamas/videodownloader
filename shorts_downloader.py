@@ -201,7 +201,8 @@ def default_output_dir() -> Path:
 class Target:
     url: str
     folder: str  # KIND_SHORTS vagy KIND_VIDEOS (almappa a csatorna mappáján belül)
-    apply_filters: bool  # élnek-e rá a szűrők (min. hossz, szavak): csatorna-fülek, lejátszási listák
+    apply_filters: bool  # élnek-e rá a szűrők (szavak; hosszú YouTube-videóknál a min. hossz is): csatorna-fülek,
+    # lejátszási listák, Shorts-fül, Facebook Reels/videók
 
 
 _CHANNEL_ROOT = re.compile(r"/(@[^/]+|channel/[^/]+|c/[^/]+|user/[^/]+)")
@@ -250,12 +251,12 @@ def _plan_facebook(p: ParseResult, path: str) -> Target:
     host = p.netloc.lower()
     is_reel = path.startswith("/reel/") or path.startswith("/share/r/")
     if FacebookReelIE.suitable(url):
-        return Target(urlunparse(p._replace(query="", fragment="")), KIND_REELS, False)
+        return Target(urlunparse(p._replace(query="", fragment="")), KIND_REELS, True)
     if FacebookIE.suitable(url):
-        return Target(url, KIND_VIDEOS, False)
+        return Target(url, KIND_VIDEOS, True)
     # rövid/megosztott linkek: a yt-dlp általános kinyerője követi az átirányítást a valódi videóra
     if host == "fb.watch" or re.match(r"/share/(v|r|p)/[^/]+", path):
-        return Target(urlunparse(p._replace(query="", fragment="")), KIND_REELS if is_reel else KIND_VIDEOS, False)
+        return Target(urlunparse(p._replace(query="", fragment="")), KIND_REELS if is_reel else KIND_VIDEOS, True)
     raise ValueError(f"{FB_LIST_HELP} (Link: {url})")
 
 
@@ -883,6 +884,7 @@ class Downloader:
             return None
         if not title:  # cím nélküli (pl. burkoló) bejegyzést nincs mi alapján megítélni
             return None
+        title = re.sub(FB_TITLE_STATS, r"\1", title)  # Facebook: a statisztika és a feltöltő neve ne számítson
         parts = [title]
         if self.search_meta and not incomplete:  # ezek csak a teljes lekérdezés után ismertek
             parts += [info.get("description") or "", " ".join(info.get("tags") or []),
@@ -1227,8 +1229,9 @@ class Downloader:
 
     # -- futtatás -----------------------------------------------------------
     def _run_target(self, target: Target, summary: Summary) -> None:
-        # a minimum hossz a hosszú videókra vonatkozik, a Shortokra nem; a szószűrő mindkettőre
-        self._active_min = int(self.min_minutes * 60) if target.apply_filters and target.folder != KIND_SHORTS else 0
+        # a minimum hossz a hosszú YouTube-videókra vonatkozik (Shortokra, Reels-ekre nem); a szószűrő mindegyikre
+        long_youtube = target.folder == KIND_VIDEOS and not is_facebook_url(target.url)
+        self._active_min = int(self.min_minutes * 60) if target.apply_filters and long_youtube else 0
         self._apply_words = target.apply_filters
         self._summary = summary
         self._count, self._vid_id = 0, None  # az új forrásnál újraindul a számláló
