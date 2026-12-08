@@ -127,6 +127,8 @@ class _RateLimited(DownloadCancelled):
 # Facebook-címek: „373 E megtekintés · 10 E reakció | felirat | Feltöltő” -> „felirat”
 _FB_STAT = (r"\d[\d.,\s]*\s*(?:[EMKB]|ezer|millió)?\s*(?:megtekintés|megosztás|hozzászólás|reakció|"
             r"views?|reactions?|comments?|shares?|plays?)")
+# A Facebook néha csak az általános oldalcímet ("Facebook") adja, a valódi felirat a leírásban van: azt használjuk címnek.
+FB_GENERIC_TITLE = r"(?s)\A(?:Facebook|NA|)\n(?P<title>(?!NA\Z)[^\n]+)"
 FB_TITLE_STATS = rf"^\s*{_FB_STAT}(?:\s*·\s*{_FB_STAT})*\s*\|\s*(.*?)(?:\s*\|\s*[^|]+)?$"
 
 BROWSERS = ("edge", "chrome", "firefox")
@@ -176,7 +178,7 @@ KINDS = ("shorts", "videos", "both")
 # A cím max. 90 karakter; az azonosító garantálja, hogy két azonos című videó se írja felül egymást.
 DEFAULT_TEMPLATE = (
     "%(uploader|ismeretlen)s/{kind}/"
-    "%(upload_date>%Y-%m-%d|0000-00-00)s - %(title).90s [%(id)s].%(ext)s"
+    "%(upload_date>%Y-%m-%d,release_date>%Y-%m-%d,timestamp>%Y-%m-%d|0000-00-00)s - %(title).90s [%(id)s].%(ext)s"
 )
 
 # A cím végén lévő hashtagek levágása ("Szép smink #shorts #makeup" -> "Szép smink").
@@ -778,7 +780,8 @@ class Downloader:
                 {
                     "key": "MetadataParser",
                     "when": "pre_process",
-                    "actions": [(MetadataParserPP.replacer, "title", FB_TITLE_STATS, r"\1"),
+                    "actions": [(MetadataParserPP.interpretter, "%(title)s\n%(description)s", FB_GENERIC_TITLE),
+                                (MetadataParserPP.replacer, "title", FB_TITLE_STATS, r"\1"),
                                 (MetadataParserPP.replacer, "title", TRAILING_HASHTAGS, "")],
                 }
             ],
