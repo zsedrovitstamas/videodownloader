@@ -34,21 +34,38 @@
   #chapters div.c:hover { background:#242b2f; }
   #chapters div.c.cur { background:#29403a; }
   #chapters .tm { color:var(--muted); font-variant-numeric:tabular-nums; min-width:42px; }
+  nav { display:flex; gap:6px; margin-right:12px; }
+  .filters { display:contents; }
+  .view-head { margin:0 0 18px; }
+  .view-head h2 { margin:0 0 6px; }
+  .view-head p { color:var(--muted); max-width:900px; margin:6px 0; white-space:pre-line; }
+  .facts { display:flex; flex-wrap:wrap; gap:8px; margin:10px 0; }
+  .fact { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:6px 10px; font-size:14px; }
+  .fact b { display:block; font-size:12px; color:var(--muted); font-weight:400; }
+  .pcard .b { padding:14px; }
+  .pcard .ey { font-size:12px; letter-spacing:.06em; color:var(--accent); text-transform:uppercase; }
+  .num { position:absolute; top:8px; left:8px; background:rgba(0,0,0,.7); border-radius:6px; padding:2px 8px; font-size:13px; }
+  .card { position:relative; }
+  .card.missing { opacity:.45; cursor:default; }
+  video.portrait { max-height:80vh; width:auto; max-width:100%; display:block; margin:0 auto; }
   @media (max-width: 900px) { #player.show { grid-template-columns:1fr; } }
 </style>
 </head>
 <body>
 <header>
   <h1>Edzéstár</h1>
+  <nav><button data-view="lib" class="on">Videótár</button><button data-view="prog">Programok</button><button data-view="chal">Kihívások</button></nav>
+  <span class="filters" id="filters">
   <input type="search" id="q" placeholder="Keresés címre, gyakorlatra…">
   <select id="theme"><option value="">Minden kategória</option></select>
   <select id="series"><option value="">Minden sorozat</option></select>
   <select id="level"><option value="">Minden szint</option></select>
   <select id="type"><option value="">Minden típus</option></select>
   <select id="len"><option value="">Bármilyen hossz</option><option value="0-10">≤ 10 perc</option><option value="10-20">10–20 perc</option><option value="20-999">20+ perc</option></select>
+  </span>
   <span id="count"></span>
 </header>
-<main id="list"><div class="grid" id="grid"></div></main>
+<main id="list"><div id="vhead"></div><div class="grid" id="grid"></div></main>
 <section id="player">
   <div>
     <button id="backBtn">← Vissza a listához</button>
@@ -69,13 +86,17 @@ const EMBEDDED = /*__DATA__*/null;
 const $ = s => document.querySelector(s);
 const fmt = s => { s = Math.floor(s || 0); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-let VIDEOS = [], current = null, loop = null;
+let VIDEOS = [], LIB = [], PROGRAMS = [], CHALLENGES = [], current = null, loop = null;
+let view = { name: 'lib' };
 
 async function load() {
   let data = EMBEDDED;
   if (!data) { try { data = await (await fetch('library.json')).json(); } catch { data = { videos: [] }; } }
   VIDEOS = data.videos || [];
-  const uniq = f => [...new Set(VIDEOS.flatMap(f).filter(x => x != null && x !== ''))].sort((a, b) => String(a).localeCompare(String(b), 'hu'));
+  PROGRAMS = data.programs || [];
+  CHALLENGES = data.challenges || [];
+  LIB = VIDEOS.filter(v => v.source !== 'challenge');
+  const uniq = f => [...new Set(LIB.flatMap(f).filter(x => x != null && x !== ''))].sort((a, b) => String(a).localeCompare(String(b), 'hu'));
   const fill = (id, vals, label = x => x) => vals.forEach(v => $(id).insertAdjacentHTML('beforeend', `<option value="${esc(v)}">${esc(label(v))}</option>`));
   fill('#theme', uniq(v => [v.theme]));
   fill('#series', uniq(v => [v.series]));
@@ -83,6 +104,7 @@ async function load() {
   fill('#type', uniq(v => v.types || []));
   ['#q', '#theme', '#series', '#level', '#type', '#len'].forEach(id => $(id).addEventListener('input', render));
   render();
+  document.querySelectorAll('nav [data-view]').forEach(b => b.onclick = () => setView({ name: b.dataset.view }));
   if (location.hash.length > 1) open(decodeURIComponent(location.hash.slice(1)));
 }
 
@@ -100,32 +122,92 @@ function matches(v) {
   return true;
 }
 
-function render() {
-  const list = VIDEOS.filter(matches);
-  $('#count').textContent = `${list.length} / ${VIDEOS.length} videó`;
-  $('#grid').innerHTML = list.map(v => `
+const byCode = code => VIDEOS.find(v => v.code === code && v.source !== 'challenge') || VIDEOS.find(v => v.code === code);
+const cardHtml = (v, num) => v ? `
     <div class="card" tabindex="0" data-code="${esc(v.code)}">
+      ${num ? `<span class="num">${esc(num)}</span>` : ''}
       ${v.thumbFile ? `<img loading="lazy" src="${esc(encodeURI(v.thumbFile))}" alt="">` : '<div class="ph"></div>'}
       <div class="b">
         <div class="t">${esc(v.title)}</div>
         <div class="meta">${esc(v.code)} · ${esc(v.theme || '')} · ${Math.round(v.mins || (v.duration || 0) / 60)} perc${v.level ? ' · ' + v.level + '. szint' : ''}</div>
         ${(v.types || []).map(t => `<span class="tag">${esc(t)}</span>`).join('')}${v.format ? `<span class="tag">${esc(v.format)}</span>` : ''}
       </div>
-    </div>`).join('');
+    </div>` : '';
+const missingCard = (code, title, num) => `<div class="card missing"><span class="num">${esc(num)}</span><div class="ph"></div><div class="b"><div class="t">${esc(title || code)}</div><div class="meta">${esc(code)} · még nincs letöltve</div></div></div>`;
+
+function setView(v) {
+  view = v;
+  document.querySelectorAll('nav [data-view]').forEach(b => b.classList.toggle('on', b.dataset.view === v.name.replace(/1$/, '')));
+  $('#filters').style.display = v.name === 'lib' ? 'contents' : 'none';
+  render(); window.scrollTo(0, 0);
 }
 
-$('#grid').addEventListener('click', e => { const c = e.target.closest('.card'); if (c) open(c.dataset.code); });
-$('#grid').addEventListener('keydown', e => { if (e.key === 'Enter') { const c = e.target.closest('.card'); if (c) open(c.dataset.code); } });
+function render() {
+  const head = $('#vhead'), grid = $('#grid');
+  if (view.name === 'lib') {
+    const list = LIB.filter(matches);
+    head.innerHTML = '';
+    $('#count').textContent = `${list.length} / ${LIB.length} videó`;
+    grid.innerHTML = list.map(v => cardHtml(v)).join('');
+  } else if (view.name === 'prog') {
+    $('#count').textContent = `${PROGRAMS.length} program`;
+    head.innerHTML = '<div class="view-head"><h2>Programok</h2></div>';
+    grid.innerHTML = PROGRAMS.map(p => {
+      const first = (p.codes || []).map(byCode).find(Boolean);
+      return `<div class="card pcard" tabindex="0" data-prog="${esc(p.slug)}">
+        ${first && first.thumbFile ? `<img loading="lazy" src="${esc(encodeURI(first.thumbFile))}" alt="">` : '<div class="ph"></div>'}
+        <div class="b"><div class="ey">${esc(p.eyebrow || p.category || '')}</div><div class="t">${esc(p.title)}</div>
+        <div class="meta">${(p.codes || []).length} edzés${p.defaultMins ? ' · ~' + p.defaultMins + ' perc' : ''}${p.level ? ' · ' + esc(p.level) : ''}</div></div></div>`;
+    }).join('');
+  } else if (view.name === 'prog1') {
+    const p = PROGRAMS.find(x => x.slug === view.slug);
+    $('#count').textContent = '';
+    head.innerHTML = `<div class="view-head"><button data-back="prog">← Programok</button>
+      <div class="meta" style="margin-top:12px">${esc(p.eyebrow || '')}</div><h2>${esc(p.title)}</h2>
+      <div class="facts">${[['Szint', p.level], ['Cél', p.goal], ['Eszköz', p.equipment], ['Edzésenként', p.defaultMins && '~' + p.defaultMins + ' perc']].filter(x => x[1]).map(([l, v]) => `<div class="fact"><b>${esc(l)}</b>${esc(v)}</div>`).join('')}
+      ${(p.facts || []).map(f => `<div class="fact"><b>${esc(f.label)}</b>${esc(f.value)}</div>`).join('')}</div>
+      <p>${esc(p.synopsis || '')}</p></div>`;
+    grid.innerHTML = (p.codes || []).map((c, i) => byCode(c) ? cardHtml(byCode(c), (i + 1) + '.') : missingCard(c, '', (i + 1) + '.')).join('');
+  } else if (view.name === 'chal') {
+    $('#count').textContent = `${CHALLENGES.length} kihívás`;
+    head.innerHTML = '<div class="view-head"><h2>Kihívások</h2></div>';
+    grid.innerHTML = CHALLENGES.map(c => {
+      const first = (c.days || []).map(d => VIDEOS.find(v => v.code === d.code)).find(Boolean);
+      return `<div class="card pcard" tabindex="0" data-chal="${esc(c.slug)}">
+        ${first && first.thumbFile ? `<img loading="lazy" src="${esc(encodeURI(first.thumbFile))}" alt="">` : '<div class="ph"></div>'}
+        <div class="b"><div class="ey">${esc(c.bodyPart || '')}</div><div class="t">${esc(c.title)}</div>
+        <div class="meta">${esc(c.monthLabel || '')} · ${(c.days || []).length} nap</div></div></div>`;
+    }).join('');
+  } else if (view.name === 'chal1') {
+    const c = CHALLENGES.find(x => x.slug === view.slug);
+    $('#count').textContent = '';
+    head.innerHTML = `<div class="view-head"><button data-back="chal">← Kihívások</button>
+      <div class="meta" style="margin-top:12px">${esc([c.series, c.monthLabel].filter(Boolean).join(' · '))}</div><h2>${esc(c.title)}</h2>
+      <div class="facts">${[['Testrész', c.bodyPart], ['Eszköz', c.equipment], ['Napok', (c.days || []).length]].filter(x => x[1]).map(([l, v]) => `<div class="fact"><b>${esc(l)}</b>${esc(v)}</div>`).join('')}</div>
+      <p>${esc(c.synopsis || '')}</p></div>`;
+    grid.innerHTML = (c.days || []).map((d, i) => { const v = VIDEOS.find(x => x.code === d.code); return v ? cardHtml(v, (i + 1) + '. nap') : missingCard(d.code, d.title, (i + 1) + '. nap'); }).join('');
+  }
+}
+
+$('#vhead').addEventListener('click', e => { const b = e.target.closest('[data-back]'); if (b) setView({ name: b.dataset.back }); });
+const cardAct = c => {
+  if (!c) return;
+  if (c.dataset.prog) setView({ name: 'prog1', slug: c.dataset.prog });
+  else if (c.dataset.chal) setView({ name: 'chal1', slug: c.dataset.chal });
+  else if (c.dataset.code) open(c.dataset.code);
+};
+$('#grid').addEventListener('click', e => cardAct(e.target.closest('.card')));
+$('#grid').addEventListener('keydown', e => { if (e.key === 'Enter') cardAct(e.target.closest('.card')); });
 
 function open(code) {
-  const v = VIDEOS.find(x => x.code === code); if (!v) return;
+  const v = byCode(code); if (!v) return;
   current = v; loop = null; $('#loopBtn').classList.remove('on');
   location.hash = encodeURIComponent(code);
   $('#list').style.display = 'none'; document.querySelector('header').style.display = 'none';
   $('#player').classList.add('show');
   $('#pTitle').textContent = v.title;
-  $('#pMeta').textContent = [v.code, v.theme, v.series, v.format, v.level && v.level + '. szint', Math.round(v.mins || 0) + ' perc'].filter(Boolean).join(' · ');
-  const vid = $('#vid'); vid.src = encodeURI(v.file); vid.playbackRate = Number(document.querySelector('[data-rate].on').dataset.rate);
+  $('#pMeta').textContent = [v.code, v.challengeTitle && (v.challengeTitle + ', ' + v.day + '. nap'), v.theme, v.series, v.format, v.level && v.level + '. szint', Math.round(v.mins || 0) + ' perc'].filter(Boolean).join(' · ');
+  const vid = $('#vid'); vid.className = v.orientation === 'portrait' ? 'portrait' : ''; vid.src = encodeURI(v.file); vid.playbackRate = Number(document.querySelector('[data-rate].on').dataset.rate);
   let html = '';
   for (const b of v.blocks || []) {
     html += `<h3>${esc(b.name)}${b.mins ? ' · ' + b.mins + '′' : ''}</h3>`;

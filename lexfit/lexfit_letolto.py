@@ -3,9 +3,11 @@
 
 Használat:
     python lexfit_letolto.py lexfit_export.json  D:\\Lexfit      (vagy \\\\NAS\\video\\Lexfit)
+    (az első paraméter lehet mappa is, pl. a Letöltések: ekkor a legfrissebb lexfit_export*.json-t veszi)
 
 Minden videóhoz:
     <cél>/<Kategória>/<KÓD> - <cím>.mp4        (1080p, fejezetekkel)
+    <cél>/Kihívások/<kihívás>/<NN>. nap - <KÓD> - <cím>.mp4
     <cél>/<Kategória>/<KÓD> - <cím>.jpg        (bélyegkép)
     <cél>/<Kategória>/<KÓD> - <cím>.info.json  (minden adat: szint, típus, blokkok, gyakorlatok időpontjai)
 A végén frissíti: <cél>/library.json és <cél>/index.html (helyi, böngészhető könyvtár).
@@ -118,11 +120,19 @@ def write_library(root: Path):
         v["thumbFile"] = jpg.relative_to(root).as_posix() if jpg.exists() else None
         v.pop("hls", None); v.pop("thumb", None)
         vids.append(v)
-    vids.sort(key=lambda x: (x.get("theme") or "", x.get("code") or ""))
-    (root / "library.json").write_text(json.dumps({"videos": vids}, ensure_ascii=False, indent=1), encoding="utf-8")
+    vids.sort(key=lambda x: (x.get("source") == "challenge", x.get("theme") or "", x.get("code") or ""))
+    struct = {"programs": [], "challenges": []}
+    sp = root / "lexfit_struktura.json"
+    if sp.exists():
+        try:
+            struct = json.loads(sp.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    lib = {"videos": vids, "programs": struct.get("programs", []), "challenges": struct.get("challenges", [])}
+    (root / "library.json").write_text(json.dumps(lib, ensure_ascii=False, indent=1), encoding="utf-8")
     tpl = (HERE / "lexfit_index.html").read_text(encoding="utf-8")
     # az adatot beágyazzuk is, így file:// alól (dupla kattintással) is működik
-    html = tpl.replace("/*__DATA__*/null", json.dumps({"videos": vids}, ensure_ascii=False))
+    html = tpl.replace("/*__DATA__*/null", json.dumps(lib, ensure_ascii=False).replace("</", "<\\/"))
     (root / "index.html").write_text(html, encoding="utf-8")
     print(f"Könyvtár frissítve: {root / 'index.html'} ({len(vids)} videó)")
 
@@ -131,6 +141,12 @@ def main():
     if len(sys.argv) < 3:
         print(__doc__); sys.exit(1)
     export, root = Path(sys.argv[1]), Path(sys.argv[2])
+    if export.is_dir():
+        cands = sorted(export.glob("lexfit_export*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+        if not cands:
+            sys.exit(f"Nincs lexfit_export*.json itt: {export}. Futtasd előbb a gyűjtőt a Lexfit oldalon.")
+        export = cands[0]
+        print(f"Export: {export}")
     global FFMPEG
     FFMPEG = find_ffmpeg()
     if not FFMPEG:
@@ -140,16 +156,26 @@ def main():
     if age_h > 5.5:
         print(f"Figyelem: az export {age_h:.1f} órás, a linkek kb. 6 óráig élnek. Ha hibát kapsz, futtasd újra a gyűjtőt.")
     root.mkdir(parents=True, exist_ok=True)
+    if data.get("programs") or data.get("challenges"):
+        (root / "lexfit_struktura.json").write_text(json.dumps(
+            {"programs": data.get("programs") or [], "challenges": data.get("challenges") or []},
+            ensure_ascii=False, indent=1), encoding="utf-8")
     vids = data["videos"]
     ok = skip = fail = 0
     failed = []
     for i, v in enumerate(vids, 1):
-        folder = root / safe(v.get("theme") or "Egyéb", 40)
+        if v.get("source") == "challenge":
+            folder = root / "Kihívások" / safe(v.get("challengeTitle") or v.get("challenge") or "Egyéb", 60)
+            base = f"{int(v.get('day') or 0):02d}. nap - {v['code']} - {safe(v['title'], 70)}"
+        else:
+            folder = root / safe(v.get("theme") or "Egyéb", 40)
+            base = f"{v['code']} - {safe(v['title'])}"
         folder.mkdir(parents=True, exist_ok=True)
-        base = f"{v['code']} - {safe(v['title'])}"
         mp4, jpg, info = folder / f"{base}.mp4", folder / f"{base}.jpg", folder / f"{base}.info.json"
-        meta = {k: v.get(k) for k in ("code", "title", "theme", "series", "kind", "format", "level", "mins",
-                                      "duration", "types", "phase", "blocks", "createdAt", "updatedAt")}
+        meta = {k: v.get(k) for k in ("source", "code", "title", "theme", "series", "kind", "format", "level", "mins",
+                                      "duration", "types", "phase", "blocks", "programs", "challenge",
+                                      "challengeTitle", "day", "orientation", "createdAt", "updatedAt")}
+        meta = {k: x for k, x in meta.items() if x is not None}
         meta["chapters"] = [{"start": s, "time": fmt_ts(s), "title": n} for s, n in chapters_of(v)]
         info.write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
         if v.get("thumb") and not jpg.exists():
