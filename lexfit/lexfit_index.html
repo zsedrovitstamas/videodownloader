@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="hu">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Otthoni edzéstár</title>
+<style>
+  :root { --bg:#111416; --card:#1b2023; --line:#2a3135; --text:#e8ecee; --muted:#93a0a6; --accent:#7fb3a0; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:16px/1.45 system-ui, "Segoe UI", sans-serif; }
+  header { position:sticky; top:0; z-index:5; background:var(--bg); border-bottom:1px solid var(--line); padding:14px 20px; display:flex; flex-wrap:wrap; gap:10px; align-items:center; }
+  header h1 { font-size:20px; margin:0 16px 0 0; }
+  input, select, button { background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:8px 10px; font:inherit; }
+  input[type=search] { min-width:220px; flex:1; max-width:360px; }
+  button { cursor:pointer; }
+  button.on { background:var(--accent); color:#0d1412; border-color:var(--accent); }
+  #count { color:var(--muted); margin-left:auto; }
+  main { padding:20px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); gap:16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; overflow:hidden; cursor:pointer; outline:none; }
+  .card:hover, .card:focus { border-color:var(--accent); }
+  .card img, .card .ph { width:100%; aspect-ratio:16/9; object-fit:cover; display:block; background:#222; }
+  .card .b { padding:10px 12px; }
+  .card .t { font-weight:600; }
+  .meta { color:var(--muted); font-size:13px; }
+  .tag { display:inline-block; font-size:12px; border:1px solid var(--line); border-radius:999px; padding:1px 8px; margin:4px 4px 0 0; color:var(--muted); }
+  #player { display:none; padding:20px; max-width:1400px; margin:0 auto; }
+  #player.show { display:grid; grid-template-columns: minmax(0, 3fr) minmax(260px, 1fr); gap:20px; }
+  video { width:100%; background:#000; border-radius:10px; }
+  .ctl { display:flex; flex-wrap:wrap; gap:8px; margin:10px 0; align-items:center; }
+  #chapters { background:var(--card); border:1px solid var(--line); border-radius:10px; max-height:80vh; overflow:auto; }
+  #chapters h3 { margin:0; padding:10px 12px; font-size:14px; color:var(--accent); border-top:1px solid var(--line); }
+  #chapters div.c { padding:7px 12px; cursor:pointer; display:flex; gap:10px; }
+  #chapters div.c:hover { background:#242b2f; }
+  #chapters div.c.cur { background:#29403a; }
+  #chapters .tm { color:var(--muted); font-variant-numeric:tabular-nums; min-width:42px; }
+  @media (max-width: 900px) { #player.show { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Edzéstár</h1>
+  <input type="search" id="q" placeholder="Keresés címre, gyakorlatra…">
+  <select id="theme"><option value="">Minden kategória</option></select>
+  <select id="series"><option value="">Minden sorozat</option></select>
+  <select id="level"><option value="">Minden szint</option></select>
+  <select id="type"><option value="">Minden típus</option></select>
+  <select id="len"><option value="">Bármilyen hossz</option><option value="0-10">≤ 10 perc</option><option value="10-20">10–20 perc</option><option value="20-999">20+ perc</option></select>
+  <span id="count"></span>
+</header>
+<main id="list"><div class="grid" id="grid"></div></main>
+<section id="player">
+  <div>
+    <button id="backBtn">← Vissza a listához</button>
+    <h2 id="pTitle" style="margin:12px 0 4px"></h2>
+    <div class="meta" id="pMeta"></div>
+    <video id="vid" controls playsinline preload="metadata"></video>
+    <div class="ctl">
+      <span class="meta">Sebesség:</span>
+      <button data-rate="0.5">0,5×</button><button data-rate="0.75">0,75×</button><button data-rate="1" class="on">1×</button><button data-rate="1.25">1,25×</button>
+      <span class="meta" style="margin-left:12px">Ismétlés:</span>
+      <button id="loopBtn" title="Az aktuális gyakorlat ismétlése">Gyakorlat ismétlése</button>
+    </div>
+  </div>
+  <aside id="chapters"></aside>
+</section>
+<script>
+const EMBEDDED = /*__DATA__*/null;
+const $ = s => document.querySelector(s);
+const fmt = s => { s = Math.floor(s || 0); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+let VIDEOS = [], current = null, loop = null;
+
+async function load() {
+  let data = EMBEDDED;
+  if (!data) { try { data = await (await fetch('library.json')).json(); } catch { data = { videos: [] }; } }
+  VIDEOS = data.videos || [];
+  const uniq = f => [...new Set(VIDEOS.flatMap(f).filter(x => x != null && x !== ''))].sort((a, b) => String(a).localeCompare(String(b), 'hu'));
+  const fill = (id, vals, label = x => x) => vals.forEach(v => $(id).insertAdjacentHTML('beforeend', `<option value="${esc(v)}">${esc(label(v))}</option>`));
+  fill('#theme', uniq(v => [v.theme]));
+  fill('#series', uniq(v => [v.series]));
+  fill('#level', uniq(v => [v.level]), l => l + '. szint');
+  fill('#type', uniq(v => v.types || []));
+  ['#q', '#theme', '#series', '#level', '#type', '#len'].forEach(id => $(id).addEventListener('input', render));
+  render();
+  if (location.hash.length > 1) open(decodeURIComponent(location.hash.slice(1)));
+}
+
+function matches(v) {
+  const q = $('#q').value.trim().toLowerCase();
+  if (q) {
+    const hay = [v.title, v.code, v.theme, v.series, v.format, ...(v.types || []), ...(v.chapters || []).map(c => c.title)].join(' ').toLowerCase();
+    if (!q.split(/\s+/).every(w => hay.includes(w))) return false;
+  }
+  if ($('#theme').value && v.theme !== $('#theme').value) return false;
+  if ($('#series').value && v.series !== $('#series').value) return false;
+  if ($('#level').value && String(v.level) !== $('#level').value) return false;
+  if ($('#type').value && !(v.types || []).includes($('#type').value)) return false;
+  if ($('#len').value) { const [a, b] = $('#len').value.split('-').map(Number); const m = v.mins || (v.duration || 0) / 60; if (m < a || m > b) return false; }
+  return true;
+}
+
+function render() {
+  const list = VIDEOS.filter(matches);
+  $('#count').textContent = `${list.length} / ${VIDEOS.length} videó`;
+  $('#grid').innerHTML = list.map(v => `
+    <div class="card" tabindex="0" data-code="${esc(v.code)}">
+      ${v.thumbFile ? `<img loading="lazy" src="${esc(encodeURI(v.thumbFile))}" alt="">` : '<div class="ph"></div>'}
+      <div class="b">
+        <div class="t">${esc(v.title)}</div>
+        <div class="meta">${esc(v.code)} · ${esc(v.theme || '')} · ${Math.round(v.mins || (v.duration || 0) / 60)} perc${v.level ? ' · ' + v.level + '. szint' : ''}</div>
+        ${(v.types || []).map(t => `<span class="tag">${esc(t)}</span>`).join('')}${v.format ? `<span class="tag">${esc(v.format)}</span>` : ''}
+      </div>
+    </div>`).join('');
+}
+
+$('#grid').addEventListener('click', e => { const c = e.target.closest('.card'); if (c) open(c.dataset.code); });
+$('#grid').addEventListener('keydown', e => { if (e.key === 'Enter') { const c = e.target.closest('.card'); if (c) open(c.dataset.code); } });
+
+function open(code) {
+  const v = VIDEOS.find(x => x.code === code); if (!v) return;
+  current = v; loop = null; $('#loopBtn').classList.remove('on');
+  location.hash = encodeURIComponent(code);
+  $('#list').style.display = 'none'; document.querySelector('header').style.display = 'none';
+  $('#player').classList.add('show');
+  $('#pTitle').textContent = v.title;
+  $('#pMeta').textContent = [v.code, v.theme, v.series, v.format, v.level && v.level + '. szint', Math.round(v.mins || 0) + ' perc'].filter(Boolean).join(' · ');
+  const vid = $('#vid'); vid.src = encodeURI(v.file); vid.playbackRate = Number(document.querySelector('[data-rate].on').dataset.rate);
+  let html = '';
+  for (const b of v.blocks || []) {
+    html += `<h3>${esc(b.name)}${b.mins ? ' · ' + b.mins + '′' : ''}</h3>`;
+    const items = (b.items || []).slice().sort((x, y) => (x.start || 0) - (y.start || 0));
+    for (const it of (items.length ? items : [{ start: b.start, name: b.name }]))
+      html += `<div class="c" data-t="${it.start || 0}"><span class="tm">${fmt(it.start)}</span><span>${esc(it.name)}</span></div>`;
+  }
+  $('#chapters').innerHTML = html || '<h3>Nincsenek fejezetek</h3>';
+  window.scrollTo(0, 0);
+}
+
+function closePlayer() {
+  $('#vid').pause(); $('#player').classList.remove('show');
+  $('#list').style.display = ''; document.querySelector('header').style.display = '';
+  history.replaceState(null, '', location.pathname); current = null;
+}
+$('#backBtn').onclick = closePlayer;
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && current) closePlayer(); });
+
+$('#chapters').addEventListener('click', e => { const c = e.target.closest('.c'); if (!c) return; const v = $('#vid'); v.currentTime = Number(c.dataset.t); v.play(); if (loop) setLoopAt(v.currentTime); });
+document.querySelectorAll('[data-rate]').forEach(b => b.onclick = () => {
+  document.querySelectorAll('[data-rate]').forEach(x => x.classList.remove('on')); b.classList.add('on');
+  $('#vid').playbackRate = Number(b.dataset.rate);
+});
+
+function chapterBounds(t) {
+  const cs = [...document.querySelectorAll('#chapters .c')].map(c => Number(c.dataset.t));
+  let s = 0, e = $('#vid').duration || Infinity;
+  cs.forEach((x, i) => { if (x <= t) { s = x; e = cs[i + 1] ?? ($('#vid').duration || Infinity); } });
+  return [s, e];
+}
+function setLoopAt(t) { loop = chapterBounds(t + 0.01); }
+$('#loopBtn').onclick = () => {
+  if (loop) { loop = null; $('#loopBtn').classList.remove('on'); return; }
+  setLoopAt($('#vid').currentTime); $('#loopBtn').classList.add('on');
+};
+$('#vid').addEventListener('timeupdate', () => {
+  const v = $('#vid'), t = v.currentTime;
+  if (loop && t >= loop[1] - 0.15) v.currentTime = loop[0];
+  const cs = [...document.querySelectorAll('#chapters .c')];
+  let cur = null; cs.forEach(c => { if (Number(c.dataset.t) <= t) cur = c; });
+  cs.forEach(c => c.classList.toggle('cur', c === cur));
+});
+
+load();
+</script>
+</body>
+</html>

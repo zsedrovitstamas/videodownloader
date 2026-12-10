@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""LEXFIT letöltő – a lexfit_gyujto.js által mentett lexfit_export.json alapján.
+
+Használat:
+    python lexfit_letolto.py lexfit_export.json  D:\\Lexfit      (vagy \\\\NAS\\video\\Lexfit)
+
+Minden videóhoz:
+    <cél>/<Kategória>/<KÓD> - <cím>.mp4        (1080p, fejezetekkel)
+    <cél>/<Kategória>/<KÓD> - <cím>.jpg        (bélyegkép)
+    <cél>/<Kategória>/<KÓD> - <cím>.info.json  (minden adat: szint, típus, blokkok, gyakorlatok időpontjai)
+A végén frissíti: <cél>/library.json és <cél>/index.html (helyi, böngészhető könyvtár).
+A már letöltött videókat kihagyja, így bármikor újra futtatható.
+Kell hozzá: Python 3.8+ és ffmpeg (a PATH-ban, vagy az imageio-ffmpeg csomagból).
+"""
+import calendar, json, os, re, shutil, subprocess, sys, tempfile, time, urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0 Safari/537.36"
+HEADERS = f"Referer: https://www.lexfit.hu/\r\nOrigin: https://www.lexfit.hu\r\nUser-Agent: {UA}\r\n"
+
+
+def safe(name: str, maxlen: int = 90) -> str:
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", name or "").replace("—", "-").replace("–", "-")
+    name = re.sub(r"\s+", " ", name).strip(" .")
+    return name[:maxlen].rstrip(" .") or "nevtelen"
+
+
+def fmt_ts(sec: float) -> str:
+    sec = int(sec or 0)
+    return f"{sec // 60}:{sec % 60:02d}"
+
+
+def chapters_of(v: dict) -> list:
+    """Blokkok + gyakorlatok -> lapos fejezetlista (start mp, cím)."""
+    out = []
+    for b in v.get("blocks") or []:
+        items = sorted(b.get("items") or [], key=lambda x: x.get("start", 0))
+        if not items:
+            out.append((b.get("start", 0), b.get("name", "")))
+        for it in items:
+            out.append((it.get("start", 0), f'{b.get("name", "")}: {it.get("name", "")}'))
+    out = sorted({s: n for s, n in out}.items())
+    return out
+
+
+def ffmetadata(v: dict, duration: float) -> str:
+    esc = lambda s: re.sub(r"([=;#\\\n])", r"\\\1", s or "")
+    lines = [";FFMETADATA1", f"title={esc(v['title'])}", f"comment={esc(v.get('code',''))}",
+             f"genre={esc(v.get('theme',''))}"]
+    ch = chapters_of(v)
+    end_total = int((duration or v.get("duration") or 0) * 1000) or None
+    for i, (start, name) in enumerate(ch):
+        s = int(start * 1000)
+        e = int(ch[i + 1][0] * 1000) if i + 1 < len(ch) else (end_total or s + 60000)
+        if e <= s:
+            continue
+        lines += ["[CHAPTER]", "TIMEBASE=1/1000", f"START={s}", f"END={e}", f"title={esc(name)}"]
+    return "\n".join(lines) + "\n"
+
+
+def find_ffmpeg():
+    """Rendszer ffmpeg, ennek hiányában az imageio-ffmpeg csomagban lévő (a repó requirements.txt-je telepíti)."""
+    exe = shutil.which("ffmpeg")
+    if exe:
+        return exe
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return None
+
+
+FFMPEG = "ffmpeg"
+
+
+def download_thumb(url: str, dest: Path):
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Referer": "https://www.lexfit.hu/"})
+    with urllib.request.urlopen(req, timeout=30) as r, open(dest, "wb") as f:
+        shutil.copyfileobj(r, f)
+
+
+def download_video(v: dict, dest: Path) -> bool:
+    tmp = dest.with_suffix(".part.mp4")
+    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as mf:
+        mf.write(ffmetadata(v, v.get("duration")))
+        meta_path = mf.name
+    cmd = [FFMPEG, "-hide_banner", "-loglevel", "error", "-stats", "-y",
+           "-headers", HEADERS, "-i", v["hls"],
+           "-i", meta_path, "-map_metadata", "1", "-map_chapters", "1",
+           "-c", "copy", "-movflags", "+faststart", str(tmp)]
+    # alapértelmezett sávválasztás: a legnagyobb felbontású videó + hang
+    try:
+        r = subprocess.run(cmd)
+    finally:
+        os.unlink(meta_path)
+    if r.returncode == 0 and tmp.exists() and tmp.stat().st_size > 100_000:
+        tmp.replace(dest)
+        return True
+    if tmp.exists():
+        tmp.unlink()
+    return False
+
+
+def write_library(root: Path):
+    vids = []
+    for info in sorted(root.rglob("*.info.json")):
+        try:
+            v = json.loads(info.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        base = info.name[: -len(".info.json")]
+        mp4 = info.with_name(base + ".mp4")
+        if not mp4.exists():
+            continue
+        jpg = info.with_name(base + ".jpg")
+        v["file"] = mp4.relative_to(root).as_posix()
+        v["thumbFile"] = jpg.relative_to(root).as_posix() if jpg.exists() else None
+        v.pop("hls", None); v.pop("thumb", None)
+        vids.append(v)
+    vids.sort(key=lambda x: (x.get("theme") or "", x.get("code") or ""))
+    (root / "library.json").write_text(json.dumps({"videos": vids}, ensure_ascii=False, indent=1), encoding="utf-8")
+    tpl = (HERE / "lexfit_index.html").read_text(encoding="utf-8")
+    # az adatot beágyazzuk is, így file:// alól (dupla kattintással) is működik
+    html = tpl.replace("/*__DATA__*/null", json.dumps({"videos": vids}, ensure_ascii=False))
+    (root / "index.html").write_text(html, encoding="utf-8")
+    print(f"Könyvtár frissítve: {root / 'index.html'} ({len(vids)} videó)")
+
+
+def main():
+    if len(sys.argv) < 3:
+        print(__doc__); sys.exit(1)
+    export, root = Path(sys.argv[1]), Path(sys.argv[2])
+    global FFMPEG
+    FFMPEG = find_ffmpeg()
+    if not FFMPEG:
+        sys.exit("Nem találom az ffmpeg-et. Futtasd egyszer a start_web.bat-ot (telepíti), vagy: pip install imageio-ffmpeg")
+    data = json.loads(export.read_text(encoding="utf-8"))
+    age_h = (time.time() - calendar.timegm(time.strptime(data["exportedAt"][:19], "%Y-%m-%dT%H:%M:%S"))) / 3600
+    if age_h > 5.5:
+        print(f"Figyelem: az export {age_h:.1f} órás, a linkek kb. 6 óráig élnek. Ha hibát kapsz, futtasd újra a gyűjtőt.")
+    root.mkdir(parents=True, exist_ok=True)
+    vids = data["videos"]
+    ok = skip = fail = 0
+    failed = []
+    for i, v in enumerate(vids, 1):
+        folder = root / safe(v.get("theme") or "Egyéb", 40)
+        folder.mkdir(parents=True, exist_ok=True)
+        base = f"{v['code']} - {safe(v['title'])}"
+        mp4, jpg, info = folder / f"{base}.mp4", folder / f"{base}.jpg", folder / f"{base}.info.json"
+        meta = {k: v.get(k) for k in ("code", "title", "theme", "series", "kind", "format", "level", "mins",
+                                      "duration", "types", "phase", "blocks", "createdAt", "updatedAt")}
+        meta["chapters"] = [{"start": s, "time": fmt_ts(s), "title": n} for s, n in chapters_of(v)]
+        info.write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
+        if v.get("thumb") and not jpg.exists():
+            try:
+                download_thumb(v["thumb"], jpg)
+            except Exception as e:
+                print(f"  bélyegkép hiba: {e}")
+        if mp4.exists():
+            skip += 1
+            continue
+        if not v.get("hls"):
+            print(f"[{i}/{len(vids)}] {v['code']} kihagyva: {v.get('error')}")
+            fail += 1; failed.append(v["code"]); continue
+        print(f"[{i}/{len(vids)}] {base}")
+        if download_video(v, mp4):
+            ok += 1
+        else:
+            fail += 1; failed.append(v["code"])
+            print("  HIBA – ha 403, lejárt a link: futtasd újra a gyűjtőt, majd ezt.")
+    write_library(root)
+    print(f"\nKész. Új: {ok}, már megvolt: {skip}, hiba: {fail}" + (f" ({', '.join(failed)})" if failed else ""))
+
+
+if __name__ == "__main__":
+    main()

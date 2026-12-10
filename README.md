@@ -249,3 +249,7 @@ A várakozás alapértéke (30 perc) a böngészős oldal **Sebesség** blokkjá
   2. a forrás végén törli a hibás videó félbemaradt ideiglenes fájljait, és újra megpróbálja (ha sikerül, nem számít hibának).
 
   Ha gyakran előfordul: válassz célmappát a OneDrive-on és a víruskereső élő védelmén kívül (pl. `C:\Letoltesek`), vagy állítsd a **Párhuzamos darabok** értékét 1-re.
+
+## LEXFIT videótár
+
+A `lexfit/` mappában külön letöltő van a LEXFIT előfizetéses videótárához (böngészős gyűjtő + ffmpeg-es letöltő + helyi, NAS-ra tehető könyvtároldal). Leírás: [lexfit/README.md](lexfit/README.md).
