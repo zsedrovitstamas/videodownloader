@@ -74,6 +74,7 @@ def find_ffmpeg():
 
 
 FFMPEG = "ffmpeg"
+NOISE = re.compile(r"Invalid NAL unit size|missing picture in access unit")
 
 
 def download_thumb(url: str, dest: Path):
@@ -91,9 +92,27 @@ def download_video(v: dict, dest: Path) -> bool:
            "-headers", HEADERS, "-i", v["hls"],
            "-i", meta_path, "-map_metadata", "1", "-map_chapters", "1",
            "-c", "copy", "-movflags", "+faststart", str(tmp)]
-    # alapértelmezett sávválasztás: a legnagyobb felbontású videó + hang
+    # alapértelmezett sávválasztás: a legnagyobb felbontású videó + hang.
+    # Az ffmpeg a kisebb felbontású változatok vizsgálatakor ártalmatlan
+    # "Invalid NAL unit size" / "missing picture" sorokat ír: ezeket kiszűrjük.
     try:
-        r = subprocess.run(cmd)
+        r = subprocess.Popen(cmd, stderr=subprocess.PIPE)
+        buf = b""
+        while True:
+            ch = r.stderr.read(1)
+            if not ch:
+                break
+            buf += ch
+            if ch in (b"\r", b"\n"):
+                line = buf.decode("utf-8", "replace")
+                buf = b""
+                if NOISE.search(line):
+                    continue
+                sys.stderr.write(line)
+                sys.stderr.flush()
+        if buf and not NOISE.search(buf.decode("utf-8", "replace")):
+            sys.stderr.write(buf.decode("utf-8", "replace"))
+        r.wait()
     finally:
         os.unlink(meta_path)
     if r.returncode == 0 and tmp.exists() and tmp.stat().st_size > 100_000:
