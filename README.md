@@ -249,3 +249,7 @@ A várakozás alapértéke (30 perc) a böngészős oldal **Sebesség** blokkjá
   2. a forrás végén törli a hibás videó félbemaradt ideiglenes fájljait, és újra megpróbálja (ha sikerül, nem számít hibának).
 
   Ha gyakran előfordul: válassz célmappát a OneDrive-on és a víruskereső élő védelmén kívül (pl. `C:\Letoltesek`), vagy állítsd a **Párhuzamos darabok** értékét 1-re.
+
+## Paola Pilates videótár
+
+A `paola/` mappában külön letöltő van a studio.paolapilates.com előfizetéses oldalához: a teljes oldal (minden videó, gyűjtemény/program, kategória, hub és szöveges oldal) helyi, NAS-ra tehető tükre. Leírás: [paola/README.md](paola/README.md).
