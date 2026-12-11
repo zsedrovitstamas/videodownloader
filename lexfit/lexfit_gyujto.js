@@ -45,7 +45,7 @@
     return libVideos.size && programs.size;
   });
   // "A hét válogatása" (kiemelt sáv a Videótár tetején)
-  const featured = collect('main, main *', v => !Array.isArray(v) && 'blurb' in v && 'filter' in v && 'title' in v).map(f => ({
+  const featured = (await waitFor(() => { const f = collect('main, main *', v => !Array.isArray(v) && 'blurb' in v && 'filter' in v && 'title' in v, 8000); return f.length && f; }, 6000) || []).map(f => ({
     eyebrow: f.ey, title: f.title, blurb: f.blurb, theme: f.theme, play: f.play, filter: f.filter
   }));
   if (!libVideos.size) { alert('Nem találom a videólistát. Várd meg, amíg a Videótár betölt, és próbáld újra.'); return; }
