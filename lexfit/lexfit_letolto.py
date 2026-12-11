@@ -160,7 +160,8 @@ def write_library(root: Path):
             struct = json.loads(sp.read_text(encoding="utf-8"))
         except Exception:
             pass
-    lib = {"videos": vids, "programs": struct.get("programs", []), "challenges": struct.get("challenges", [])}
+    lib = {"videos": vids, "programs": struct.get("programs", []), "challenges": struct.get("challenges", []),
+           "featured": struct.get("featured", [])}
     (root / "library.json").write_text(json.dumps(lib, ensure_ascii=False, indent=1), encoding="utf-8")
     tpl = (HERE / "lexfit_index.html").read_text(encoding="utf-8")
     # az adatot beágyazzuk is, így file:// alól (dupla kattintással) is működik
@@ -190,7 +191,8 @@ def main():
     root.mkdir(parents=True, exist_ok=True)
     if data.get("programs") or data.get("challenges"):
         (root / "lexfit_struktura.json").write_text(json.dumps(
-            {"programs": data.get("programs") or [], "challenges": data.get("challenges") or []},
+            {"programs": data.get("programs") or [], "challenges": data.get("challenges") or [],
+             "featured": data.get("featured") or []},
             ensure_ascii=False, indent=1), encoding="utf-8")
     vids = data["videos"]
     ok = skip = fail = expired = 0

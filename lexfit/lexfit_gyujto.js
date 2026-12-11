@@ -44,6 +44,10 @@
     collect('main, main *', arrOf(o => 'slug' in o && 'codes' in o)).forEach(a => a.forEach(p => p && p.slug && programs.set(p.slug, p)));
     return libVideos.size && programs.size;
   });
+  // "A hét válogatása" (kiemelt sáv a Videótár tetején)
+  const featured = collect('main, main *', v => !Array.isArray(v) && 'blurb' in v && 'filter' in v && 'title' in v).map(f => ({
+    eyebrow: f.ey, title: f.title, blurb: f.blurb, theme: f.theme, play: f.play, filter: f.filter
+  }));
   if (!libVideos.size) { alert('Nem találom a videólistát. Várd meg, amíg a Videótár betölt, és próbáld újra.'); return; }
   log(`${libVideos.size} videó, ${programs.size} program`);
 
@@ -145,7 +149,7 @@
     codes: p.codes || [], order: p.order
   }));
   const chOut = challenges.map(c => ({ ...c, days: c.days.map(d => ({ order: d.order, code: d.code, dayTitle: d.dayTitle, title: d.video && d.video.title })) }));
-  const data = { source: 'lexfit.hu', exportedAt: new Date().toISOString(), linksValidHours: 6, videos, programs: progOut, challenges: chOut };
+  const data = { source: 'lexfit.hu', exportedAt: new Date().toISOString(), linksValidHours: 6, videos, programs: progOut, challenges: chOut, featured };
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob); a.download = 'lexfit_export.json';

@@ -48,6 +48,16 @@
   .card { position:relative; }
   .card.missing { opacity:.45; cursor:default; }
   video.portrait { max-height:80vh; width:auto; max-width:100%; display:block; margin:0 auto; }
+  .shelf { margin:0 0 26px; }
+  .shelf h3 { margin:0 0 10px; font-size:18px; }
+  .shelf h3 small { color:var(--muted); font-weight:400; font-size:14px; margin-left:8px; }
+  .row { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(240px, 260px); gap:14px; overflow-x:auto; padding-bottom:8px; }
+  .hero { background:linear-gradient(110deg, #10251f, #3d5b57 60%, #8fb1bb); border-radius:16px; padding:34px 30px; margin:0 0 26px; }
+  .hero .ey { font-size:12px; letter-spacing:.12em; color:#9fd3bd; text-transform:uppercase; }
+  .hero h2 { font-size:34px; margin:8px 0; text-transform:uppercase; }
+  .hero p { max-width:560px; margin:0 0 16px; }
+  .hero button { margin-right:8px; }
+  .hero button.pri { background:#fff; color:#111; border-color:#fff; }
   @media (max-width: 900px) { #player.show { grid-template-columns:1fr; } }
 </style>
 </head>
@@ -86,7 +96,7 @@ const EMBEDDED = /*__DATA__*/null;
 const $ = s => document.querySelector(s);
 const fmt = s => { s = Math.floor(s || 0); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-let VIDEOS = [], LIB = [], PROGRAMS = [], CHALLENGES = [], current = null, loop = null;
+let FEATURED = [], VIDEOS = [], LIB = [], PROGRAMS = [], CHALLENGES = [], current = null, loop = null;
 let view = { name: 'lib' };
 
 async function load() {
@@ -94,6 +104,7 @@ async function load() {
   if (!data) { try { data = await (await fetch('library.json')).json(); } catch { data = { videos: [] }; } }
   VIDEOS = data.videos || [];
   PROGRAMS = data.programs || [];
+  FEATURED = data.featured || [];
   CHALLENGES = data.challenges || [];
   LIB = VIDEOS.filter(v => v.source !== 'challenge');
   const uniq = f => [...new Set(LIB.flatMap(f).filter(x => x != null && x !== ''))].sort((a, b) => String(a).localeCompare(String(b), 'hu'));
@@ -135,6 +146,28 @@ const cardHtml = (v, num) => v ? `
     </div>` : '';
 const missingCard = (code, title, num) => `<div class="card missing"><span class="num">${esc(num)}</span><div class="ph"></div><div class="b"><div class="t">${esc(title || code)}</div><div class="meta">${esc(code)} · még nincs letöltve</div></div></div>`;
 
+const FILTER_SEL = { type: '#type', theme: '#theme', level: '#level', series: '#series', dur: '#len' };
+function applyFilter(f) {
+  ['#q', '#theme', '#series', '#level', '#type', '#len'].forEach(id => $(id).value = '');
+  const sel = FILTER_SEL[f.group]; if (sel) $(sel).value = f.opt;
+  render(); window.scrollTo(0, 0);
+}
+function shelvesHtml() {
+  const row = (title, sub, vids) => vids.length ? `<div class="shelf"><h3>${esc(title)}<small>${esc(sub || '')}</small></h3><div class="row">${vids.map(v => cardHtml(v)).join('')}</div></div>` : '';
+  let h = '';
+  FEATURED.forEach((f, i) => {
+    const n = f.filter ? LIB.filter(v => (f.filter.group === 'type' ? (v.types || []).includes(f.filter.opt) : f.filter.group === 'theme' ? v.theme === f.filter.opt : true)).length : 0;
+    h += `<div class="hero"><div class="ey">${esc(f.eyebrow || '')}</div><h2>${esc(f.title)}</h2><p>${esc(f.blurb || '')}</p>
+      ${f.play && byCode(f.play) ? `<button class="pri" data-play="${esc(f.play)}">▶ Lejátszás</button>` : ''}
+      ${f.filter ? `<button data-feat="${i}">Böngészd a válogatást${n ? ' (' + n + ')' : ''}</button>` : ''}</div>`;
+  });
+  const types = [...new Set(LIB.flatMap(v => v.types || []))];
+  types.forEach(t => h += row(t, 'típus', LIB.filter(v => (v.types || []).includes(t))));
+  h += row('15 perc, ami belefér', 'gyors rutinok', LIB.filter(v => (v.mins || 99) <= 15).sort((a, b) => (a.mins || 0) - (b.mins || 0)));
+  PROGRAMS.forEach(p => h += row(p.title, `${(p.codes || []).length} edzés · a program sorrendjében`, (p.codes || []).map(byCode).filter(Boolean)));
+  return h + '<div class="shelf"><h3>Összes videó</h3></div>';
+}
+
 function setView(v) {
   view = v;
   document.querySelectorAll('nav [data-view]').forEach(b => b.classList.toggle('on', b.dataset.view === v.name.replace(/1$/, '')));
@@ -146,7 +179,8 @@ function render() {
   const head = $('#vhead'), grid = $('#grid');
   if (view.name === 'lib') {
     const list = LIB.filter(matches);
-    head.innerHTML = '';
+    const anyFilter = ['#q', '#theme', '#series', '#level', '#type', '#len'].some(id => $(id).value);
+    head.innerHTML = anyFilter ? '' : shelvesHtml();
     $('#count').textContent = `${list.length} / ${LIB.length} videó`;
     grid.innerHTML = list.map(v => cardHtml(v)).join('');
   } else if (view.name === 'prog') {
@@ -189,7 +223,12 @@ function render() {
   }
 }
 
-$('#vhead').addEventListener('click', e => { const b = e.target.closest('[data-back]'); if (b) setView({ name: b.dataset.back }); });
+$('#vhead').addEventListener('click', e => {
+  const b = e.target.closest('[data-back]'); if (b) return setView({ name: b.dataset.back });
+  const f = e.target.closest('[data-feat]'); if (f) return applyFilter(FEATURED[Number(f.dataset.feat)].filter);
+  const p = e.target.closest('[data-play]'); if (p) return open(p.dataset.play);
+  cardAct(e.target.closest('.card'));
+});
 const cardAct = c => {
   if (!c) return;
   if (c.dataset.prog) setView({ name: 'prog1', slug: c.dataset.prog });
