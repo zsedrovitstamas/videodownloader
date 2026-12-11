@@ -74,6 +74,7 @@ def find_ffmpeg():
 
 
 FFMPEG = "ffmpeg"
+EXPIRED = {"hit": False}
 NOISE = re.compile(r"Invalid NAL unit size|missing picture in access unit")
 
 
@@ -108,6 +109,8 @@ def download_video(v: dict, dest: Path) -> bool:
                 buf = b""
                 if NOISE.search(line):
                     continue
+                if "403" in line:
+                    EXPIRED["hit"] = True
                 sys.stderr.write(line)
                 sys.stderr.flush()
         if buf and not NOISE.search(buf.decode("utf-8", "replace")):
@@ -165,7 +168,7 @@ def main():
         if not cands:
             sys.exit(f"Nincs lexfit_export*.json itt: {export}. Futtasd előbb a gyűjtőt a Lexfit oldalon.")
         export = cands[0]
-        print(f"Export: {export}")
+        print(f"Export: {export.name} (mentve: {time.strftime('%Y-%m-%d %H:%M', time.localtime(export.stat().st_mtime))})")
     global FFMPEG
     FFMPEG = find_ffmpeg()
     if not FFMPEG:
@@ -201,6 +204,8 @@ def main():
             try:
                 download_thumb(v["thumb"], jpg)
             except Exception as e:
+                if "403" in str(e) and not mp4.exists():
+                    EXPIRED["hit"] = True
                 print(f"  bélyegkép hiba: {e}")
         if mp4.exists():
             skip += 1
@@ -213,7 +218,13 @@ def main():
             ok += 1
         else:
             fail += 1; failed.append(v["code"])
-            print("  HIBA – ha 403, lejárt a link: futtasd újra a gyűjtőt, majd ezt.")
+            if EXPIRED["hit"]:
+                left = len(vids) - i
+                print(f"\nLEJÁRTAK A LINKEK (403). Leállok, hátravan még kb. {left} videó.")
+                print("Futtasd újra a gyűjtőt a Lexfit Videótár oldalán, majd ezt a bat-ot ugyanarra a célmappára:")
+                print("a már letöltött videókat kihagyja.")
+                break
+            print("  HIBA – próbáld újra később; ha 403, lejárt a link: futtasd újra a gyűjtőt.")
     write_library(root)
     print(f"\nKész. Új: {ok}, már megvolt: {skip}, hiba: {fail}" + (f" ({', '.join(failed)})" if failed else ""))
 
