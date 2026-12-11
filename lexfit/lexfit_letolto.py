@@ -78,6 +78,16 @@ EXPIRED = {"hit": False}
 NOISE = re.compile(r"Invalid NAL unit size|missing picture in access unit")
 
 
+def link_exp(url: str) -> float:
+    """A Mux-token lejárati ideje (unix mp), 0 ha nem olvasható."""
+    try:
+        import base64
+        tok = re.search(r"token=([^&]+)", url).group(1).split(".")[1]
+        return json.loads(base64.urlsafe_b64decode(tok + "=" * (-len(tok) % 4)))["exp"]
+    except Exception:
+        return 0
+
+
 def download_thumb(url: str, dest: Path):
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Referer": "https://www.lexfit.hu/"})
     with urllib.request.urlopen(req, timeout=30) as r, open(dest, "wb") as f:
@@ -183,7 +193,7 @@ def main():
             {"programs": data.get("programs") or [], "challenges": data.get("challenges") or []},
             ensure_ascii=False, indent=1), encoding="utf-8")
     vids = data["videos"]
-    ok = skip = fail = 0
+    ok = skip = fail = expired = 0
     failed = []
     for i, v in enumerate(vids, 1):
         if v.get("source") == "challenge":
@@ -200,6 +210,9 @@ def main():
         meta = {k: x for k, x in meta.items() if x is not None}
         meta["chapters"] = [{"start": s, "time": fmt_ts(s), "title": n} for s, n in chapters_of(v)]
         info.write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
+        if v.get("hls") and not mp4.exists() and 0 < link_exp(v["hls"]) < time.time() + 60:
+            expired += 1
+            continue
         if v.get("thumb") and not jpg.exists():
             try:
                 download_thumb(v["thumb"], jpg)
@@ -227,6 +240,8 @@ def main():
             print("  HIBA – próbáld újra később; ha 403, lejárt a link: futtasd újra a gyűjtőt.")
     write_library(root)
     print(f"\nKész. Új: {ok}, már megvolt: {skip}, hiba: {fail}" + (f" ({', '.join(failed)})" if failed else ""))
+    if expired:
+        print(f"{expired} videó linkje már lejárt az exportban. Töltsd újra a Lexfit oldalt (F5), futtasd újra a gyűjtőt, majd ezt.")
 
 
 if __name__ == "__main__":

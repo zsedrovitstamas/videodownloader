@@ -68,6 +68,11 @@
 
   // 3) Lejátszási tokenek: az oldal saját /api/mux/token kérését figyeljük
   const cap = window.__lxCap = window.__lxCap || {};
+  // korábbi futásból maradt (lejárt) tokenek törlése – ugyanazt az objektumot ürítjük,
+  // mert egy korábbi futás figyelője is ebbe ír
+  for (const k of Object.keys(cap)) delete cap[k];
+  const tokenExp = c => { try { const p = c.j.tokens.playback.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'); return JSON.parse(atob(p)).exp * 1000; } catch { return 0; } };
+  const fresh = c => c && c.j && c.j.tokens && tokenExp(c) > Date.now() + 60 * 60 * 1000;
   if (!window.__lxHooked2) {
     window.__lxHooked2 = true;
     const of = window.fetch;
@@ -85,12 +90,14 @@
   }
   const pauseAll = () => document.querySelectorAll('mux-player, video').forEach(m => { try { m.muted = true; m.pause(); } catch {} });
   const getToken = async (code, path) => {
-    for (let attempt = 0; attempt < 2 && !cap[code]; attempt++) {
+    for (let attempt = 0; attempt < 2 && !fresh(cap[code]); attempt++) {
+      delete cap[code];
       router.push(path);
       await waitFor(() => { pauseAll(); return cap[code]; }, 15000);
       pauseAll();
-      if (!cap[code]) { router.push('/app/library'); await sleep(1500); }
+      if (!fresh(cap[code])) { router.push('/app/library'); await sleep(1500); }
     }
+    if (cap[code] && !fresh(cap[code])) return { status: 'lejárt token', j: null };
     return cap[code];
   };
   const links = (c, fallbackPid, dur) => {
@@ -144,6 +151,7 @@
   a.href = URL.createObjectURL(blob); a.download = 'lexfit_export.json';
   document.body.appendChild(a); a.click(); a.remove();
   const ok = videos.filter(x => x.hls).length;
+  if (ok < videos.length) log('Néhány videóhoz nem jött friss link: töltsd újra az oldalt (F5), és futtasd újra a gyűjtőt.');
   log(`Kész: ${ok}/${videos.length} videó link, ${progOut.length} program, ${chOut.length} kihívás. Mentve: lexfit_export.json (Letöltések mappa).`);
   window.__lxExportSummary = { total: videos.length, ok, programs: progOut.length, challenges: chOut.length, failed: videos.filter(x => !x.hls).map(x => x.code) };
 })();
