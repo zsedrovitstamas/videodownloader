@@ -238,6 +238,17 @@ def main():
         folder.mkdir(parents=True, exist_ok=True)
         base = f"{v['code']} - {safe(v['title'])}"
         mp4, jpg, info = folder / f"{base}.mp4", folder / f"{base}.jpg", folder / f"{base}.info.json"
+        if not mp4.exists():  # korábban más címmel mentett ugyanilyen azonosítójú videó: átnevezés újratöltés helyett
+            for old in folder.glob(f"{v['code']} - *.mp4"):
+                if old.name.endswith(".part.mp4"):
+                    continue
+                ob = old.name[: -len(".mp4")]
+                for ext in (".mp4", ".jpg", ".info.json"):
+                    src = folder / f"{ob}{ext}"
+                    if src.exists() and not (folder / f"{base}{ext}").exists():
+                        src.rename(folder / f"{base}{ext}")
+                print(f"  átnevezve: {ob} -> {base}")
+                break
         meta = {k: v.get(k) for k in META_KEYS}
         if info.exists():  # korábban mért hossz megtartása
             try:

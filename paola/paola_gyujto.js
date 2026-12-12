@@ -110,13 +110,14 @@
     if (!pc) return { error: 'hálózati hiba' };
     const vp = pc.querySelector('video-player');
     const src = pc.querySelector('source[src*="stream.mux.com"]');
-    const title = txt(pc.querySelector('h1.program-title, h1, h2.program-collection-title'));
+    // gyűjteményen belül (cid) a h1 a gyűjtemény címe, a videóé a h2.program-collection-title
+    const title = txt(pc.querySelector(cid ? 'h2.program-collection-title, h1.program-title' : 'h1.program-title, h1'));
     if (!vp || !src) return { error: 'nincs lejátszó (zárolt vagy nem videó)', title };
     let sections = [];
     try { sections = JSON.parse(vp.getAttribute('data-program-video-timeline-preview-sections-value') || '[]'); } catch {}
     const hls = src.getAttribute('src');
     const rec = {
-      code: vp.dataset.id, slug, cid: cid || null, title,
+      code: vp.dataset.id, slug: cid ? null : slug, inCollection: cid ? slug : null, cid: cid || null, title,
       playbackId: (hls.match(/stream\.mux\.com\/([^.?/]+)/) || [])[1] || null,
       hls, hlsExp: jwtExp(hls),
       poster: cleanImg((pc.querySelector('video[poster]') || { getAttribute: () => null }).getAttribute('poster')),
@@ -141,14 +142,26 @@
       const ch = await H(`${slug}/collection_homepage?playlist_position=sidebar`);
       if (!ch) { other.push({ slug, error: 'hálózati hiba (gyűjtemény)' }); return; }
       const items = new Map();
-      ch.querySelectorAll('a[data-cid]').forEach(a => {
+      // Tételek és szakaszcímek (pl. "DAY 1", "Foundation Cycle · WEEKS 1, 3 & 5") dokumentumsorrendben.
+      // A körhinta (swiper) másolatait kihagyjuk. A <div> tétel zárolt (külön megvásárolható).
+      let section = null, parent = null, last = null, prevDivider = false, box = null;
+      ch.querySelectorAll('.playlist-divider, [data-cid]').forEach(a => {
+        if (a.closest('.swiper-slide')) return;
+        if (a.classList.contains('playlist-divider')) {
+          const t = txt(a); if (!t) return;
+          if (a.parentElement !== box) { box = a.parentElement; parent = last = null; prevDivider = false; } // új lista
+          if (prevDivider && last) parent = last;           // két egymás utáni cím: fő- és alszakasz
+          section = parent ? `${parent} · ${t}` : t; last = t; prevDivider = true; return;
+        }
+        prevDivider = false;
         const cid = a.dataset.cid; if (items.has(cid)) return;
-        const raw = txt(a);
+        const raw = txt(a).replace(/\s*Free preview\s*/i, ' ');
         const img = a.querySelector('img') && a.querySelector('img').getAttribute('src');
         items.set(cid, {
           cid, programId: progIdFromImg(img),
           title: txt(a.querySelector('h2, h3, [class*=title]')) || raw.replace(/^\d+:\d{2}\s*/, '').slice(0, 120),
-          duration: toSec((raw.match(/^(\d+:\d{2}(?::\d{2})?)/) || [])[1]), text: raw, img: cleanImg(img)
+          duration: toSec((raw.match(/^(\d+:\d{2}(?::\d{2})?)/) || [])[1]), text: raw, img: cleanImg(img),
+          section, locked: a.tagName !== 'A'
         });
       });
       collections.push({
@@ -169,7 +182,7 @@
   // 6) Csak gyűjteményben szereplő videók
   const need = new Map();
   for (const c of collections) for (const it of c.items) {
-    if (it.programId && videos.has(it.programId)) continue;
+    if (it.locked || (it.programId && videos.has(it.programId))) continue;
     const k = it.programId || c.slug + '#' + it.cid; if (!need.has(k)) need.set(k, [c, it]);
   }
   log(`${need.size} további videó csak gyűjteményekben – lekérés…`);
@@ -177,6 +190,7 @@
     const r = await parseVideo(c.slug, it.cid);
     if (r.error) { other.push({ slug: c.slug, cid: it.cid, title: it.title, error: r.error }); return; }
     if (videos.has(r.code)) return;
+    r.title = it.title || r.title;
     r.description = it.text.replace(/^\d+:\d{2}(?::\d{2})?\s*/, '').replace(r.title, '').trim();
     r.duration = it.duration; r.poster = r.poster || it.img;
     videos.set(r.code, r);
@@ -184,7 +198,7 @@
 
   // 7) Kapcsolatok: gyűjtemény-tagság, hossz, nyelv
   const bySlug = {};
-  videos.forEach(v => { bySlug[v.slug] = v.code; });
+  videos.forEach(v => { if (v.slug) bySlug[v.slug] = v.code; });
   for (const c of collections) {
     c.items = c.items.map(({ text, ...it }) => {
       const v = it.programId && videos.get(it.programId);
@@ -192,7 +206,7 @@
       return { ...it, code: v ? v.code : null };
     });
     const langs = c.items.map(it => it.code && videos.get(it.code)).filter(Boolean).map(v => langOf(v.title, v.categories));
-    c.lang = langs.length ? (langs.filter(l => l === 'it').length > langs.length / 2 ? 'it' : 'en') : langOf(c.title + ' ' + c.slug, []);
+    c.lang = /(-ita?|ita)$/.test(c.slug) ? 'it' : langs.length ? (langs.filter(l => l === 'it').length > langs.length / 2 ? 'it' : 'en') : langOf(c.title + ' ' + c.slug, []);
   }
   let out = [...videos.values()].map(v => ({ ...v, lang: langOf(v.title, v.categories) }));
   const nAll = out.length;

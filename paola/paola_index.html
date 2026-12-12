@@ -45,6 +45,8 @@
   .list a.item { display:grid; grid-template-columns:40px 160px 1fr auto; gap:14px; align-items:center; padding:8px; border-bottom:1px solid var(--line); text-decoration:none; }
   .list a.item:hover { background:var(--card); } .list img { width:160px; aspect-ratio:16/9; object-fit:cover; border-radius:6px; background:#2a2420; }
   .list .missing { opacity:.45; }
+  .list h3.sec { margin:18px 0 4px; font-size:15px; color:var(--accent); text-transform:uppercase; letter-spacing:.04em; }
+  .side .sec2 { padding:8px 12px 2px; font-size:12px; color:var(--accent); text-transform:uppercase; letter-spacing:.04em; }
   .empty { color:var(--muted); padding:30px 0; }
   @media (max-width:900px) { .player { grid-template-columns:1fr; } .list a.item { grid-template-columns:30px 110px 1fr; } .list img { width:110px; } .list .d { display:none; } }
 </style>
@@ -68,11 +70,13 @@ async function load() {
   let data = EMBEDDED;
   if (!data) { try { data = await (await fetch('library.json')).json(); } catch { data = { videos: [] }; } }
   D = data;
-  D.videos.forEach(v => { V[v.code] = v; if (v.slug) VS[v.slug] = v; });
   (D.collections || []).forEach(c => C[c.slug] = c);
+  // csak gyűjteményben elérhető videó: a slug a gyűjteményé, ne takarja el azt (régebbi exportoknál is)
+  D.videos.forEach(v => { V[v.code] = v; if (v.slug && !C[v.slug]) VS[v.slug] = v; });
   CAT = D.categories || {};
   const nav = [['#/', (D.home && D.home.title) || 'Főoldal']];
-  (D.hubs || []).forEach(h => nav.push(['#/hub/' + enc(h.slug), h.title]));
+  // csak azok a hubok, amelyekben van megjeleníthető tartalom (pl. csak angol letöltésnél az olasz hub rejtve)
+  (D.hubs || []).filter(h => h.rows.some(r => CAT[r] && CAT[r].items.some(resolve))).forEach(h => nav.push(['#/hub/' + enc(h.slug), h.title]));
   nav.push(['#/gyujtemenyek', 'Gyűjtemények'], ['#/osszes', 'Összes videó']);
   if ((D.pages || []).length) nav.push(['#/oldalak', 'Oldalak']);
   $('#nav').innerHTML = nav.map(([h, t]) => `<a href="${h}">${esc(t)}</a>`).join('');
@@ -84,7 +88,8 @@ async function load() {
 // Egy program (videó vagy gyűjtemény) kártyája; ha nincs letöltve, null
 function resolve(path) {
   if (VS[path]) return { kind: 'v', v: VS[path] };
-  if (C[path]) { const c = C[path]; const have = c.items.filter(it => it.code && V[it.code]).length; return have ? { kind: 'c', c, have } : null; }
+  if (C[path]) { const c = C[path]; const have = c.items.filter(it => it.code && V[it.code]).length; const locked = c.items.filter(it => it.locked && !(it.code && V[it.code])).length;
+    return have || locked ? { kind: 'c', c, have, locked } : null; }
   return null;
 }
 function card(p) {
@@ -95,7 +100,7 @@ function card(p) {
       <div class="meta">${[v.level && v.level + '. szint', v.format].filter(Boolean).join(' · ')}</div></div></a>`; }
   const c = p.c;
   return `<a class="card" href="#/c/${enc(c.slug)}">${c.posterFile ? `<img class="img" loading="lazy" src="${esc(encodeURI(c.posterFile))}" alt="">` : '<div class="img"></div>'}
-    <span class="kind">Gyűjtemény</span><div class="b"><div class="t">${esc(c.title)}</div><div class="meta">${p.have} videó</div></div></a>`;
+    <span class="kind">Gyűjtemény</span><div class="b"><div class="t">${esc(c.title)}</div><div class="meta">${[p.have && p.have + ' videó', p.locked && '🔒 ' + p.locked + ' külön megvásárolható'].filter(Boolean).join(' · ')}</div></div></a>`;
 }
 function rows(list) {
   return list.map(slug => { const cat = CAT[slug]; if (!cat) return '';
@@ -159,9 +164,11 @@ function showCollection(slug) {
   app.innerHTML = `<h1>${esc(c.title)}</h1><p class="desc">${esc(c.description)}</p>
     ${first ? `<p><a class="tag" style="font-size:15px;padding:5px 14px" href="#/v/${enc(first.code)}?c=${enc(slug)}">▶ Indítás az elejéről</a></p>` : ''}
     <div class="list">${c.items.map((it, i) => { const v = it.code && V[it.code];
-      return `<a class="item ${v ? '' : 'missing'}" ${v ? `href="#/v/${enc(v.code)}?c=${enc(slug)}"` : ''}><span class="meta">${i + 1}.</span>
+      const head = it.section && it.section !== (c.items[i - 1] || {}).section ? `<h3 class="sec">${esc(it.section)}</h3>` : '';
+      const why = it.locked ? '🔒 külön megvásárolható, az előfizetés nem tartalmazza' : 'nincs letöltve';
+      return head + `<a class="item ${v ? '' : 'missing'}" ${v ? `href="#/v/${enc(v.code)}?c=${enc(slug)}"` : ''}><span class="meta">${i + 1}.</span>
         ${v && v.thumbFile ? `<img loading="lazy" src="${esc(encodeURI(v.thumbFile))}" alt="">` : '<img alt="">'}
-        <span>${esc(v ? v.title : it.title)}${v ? '' : ' <span class="meta">(nincs letöltve)</span>'}</span><span class="meta d">${it.duration ? fmt(it.duration) : ''}</span></a>`; }).join('')}</div>`;
+        <span>${esc(v ? v.title : it.title)}${v ? '' : ` <span class="meta">(${why})</span>`}</span><span class="meta d">${it.duration ? fmt(it.duration) : ''}</span></a>`; }).join('')}</div>`;
 }
 
 let loopA = null, loopB = null;
@@ -187,7 +194,7 @@ function showVideo(arg) {
       <div>${(v.categories || []).map(c => CAT[c.slug] ? `<a class="tag" href="#/cat/${enc(c.slug)}">${esc(c.name)}</a>` : `<span class="tag">${esc(c.name)}</span>`).join('')}</div>
       <p class="desc">${esc(v.description)}</p>
     </div>
-    <aside class="side">${col ? `<h3><a href="#/c/${enc(cslug)}" style="padding:0;display:inline">${esc(col.title)}</a></h3>` + seq.map((it, i) => `<a href="#/v/${enc(it.code)}?c=${enc(cslug)}" class="${it.code === code ? 'cur' : ''}"><span class="n">${i + 1}.</span><span>${esc(V[it.code].title)}</span></a>`).join('') : ''}
+    <aside class="side">${col ? `<h3><a href="#/c/${enc(cslug)}" style="padding:0;display:inline">${esc(col.title)}</a></h3>` + seq.map((it, i) => (it.section && it.section !== (seq[i - 1] || {}).section ? `<div class="sec2">${esc(it.section)}</div>` : '') + `<a href="#/v/${enc(it.code)}?c=${enc(cslug)}" class="${it.code === code ? 'cur' : ''}"><span class="n">${i + 1}.</span><span>${esc(V[it.code].title)}</span></a>`).join('') : ''}
       ${(v.collections || []).filter(s => s !== cslug && C[s]).length ? '<h3>Más gyűjteményekben</h3>' + v.collections.filter(s => s !== cslug && C[s]).map(s => `<a href="#/v/${enc(code)}?c=${enc(s)}">${esc(C[s].title)}</a>`).join('') : ''}
       ${!col && !(v.collections || []).length ? '<h3>Nincs gyűjteményben</h3>' : ''}</aside></div>`;
   const vid = $('#vid');
