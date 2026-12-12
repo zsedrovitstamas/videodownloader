@@ -1,0 +1,559 @@
+<!DOCTYPE html>
+<html lang="hu">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Otthoni edzés</title>
+<style>
+/* 1rem = 16px 1920 széles (Full HD) nézetnél, 32px 3840-nél (4K): minden méret rem-ben, így bármilyen felbontáson arányos. */
+html { font-size: calc(100vw / 120); }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #0e1014; color: #eef0f4;
+  font-family: "LG Smart UI", "Segoe UI", Roboto, Arial, sans-serif; }
+body { cursor: default; }
+#app { position: absolute; inset: 0; display: flex; flex-direction: column; }
+
+/* felső sáv */
+#nav { display: flex; align-items: center; gap: 1.25rem; padding: 2rem 4rem 1rem; flex: none; }
+#nav .logo { font-size: 1.6rem; font-weight: 700; margin-right: 2rem; color: #9fb4ff; letter-spacing: .02em; }
+.tab { font-size: 1.5rem; padding: .6rem 1.6rem; border-radius: 2rem; color: #b8bfcc; border: .2rem solid transparent; }
+.tab.active { color: #fff; background: #262b36; }
+.tab.focus { border-color: #fff; color: #fff; background: #3a4357; }
+#clock { margin-left: auto; white-space: nowrap; font-size: 1.5rem; color: #8a93a6; }
+
+/* oldal: függőleges sorlista */
+#page { position: relative; flex: 1; overflow: hidden; }
+#scroller { position: absolute; left: 0; right: 0; top: 0; transition: transform .25s ease; }
+.row { padding: .5rem 0 1.5rem; }
+.row h2 { font-size: 1.7rem; font-weight: 600; margin: 0 4rem .9rem; color: #dfe3ea; }
+.row h2 small { color: #7f889b; font-weight: 400; font-size: 1.2rem; margin-left: .8rem; }
+.viewport { overflow: hidden; padding: .6rem 0; }
+.track { display: flex; gap: 1.5rem; padding: 0 4rem; transition: transform .2s ease; }
+.row.grid .track { flex-wrap: wrap; }
+
+/* kártya */
+.card { flex: none; width: 21rem; border-radius: .8rem; background: #1a1e26; overflow: hidden;
+  border: .25rem solid transparent; transition: transform .15s ease, border-color .15s; }
+.card .th { position: relative; width: 100%; padding-top: 56.25%; background: #222835 center/cover no-repeat; }
+.card .th.nothumb::after { content: '▶'; position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%); font-size: 3rem; color: #4a5368; }
+.card .th .badge { position: absolute; right: .6rem; bottom: .6rem; background: rgba(0,0,0,.75); padding: .2rem .6rem;
+  border-radius: .4rem; font-size: 1.05rem; }
+.card .th .done { position: absolute; left: .6rem; top: .6rem; background: #2e9d5b; border-radius: 50%; width: 2.2rem; height: 2.2rem;
+  display: flex; align-items: center; justify-content: center; font-size: 1.3rem; font-weight: 700; }
+.card .th .num { position: absolute; left: .6rem; top: .6rem; background: rgba(0,0,0,.7); border-radius: .4rem; padding: .1rem .6rem; font-size: 1.1rem; }
+.card .th .pb { position: absolute; left: 0; bottom: 0; height: .35rem; background: #e5484d; }
+.card .th .grp { position: absolute; left: 0; right: 0; top: 0; height: .45rem; background: repeating-linear-gradient(90deg,#9fb4ff 0 2rem,transparent 2rem 2.4rem); opacity: .8; }
+.card .tx { padding: .7rem .9rem .9rem; }
+.card .t { font-size: 1.25rem; line-height: 1.3; height: 3.25rem; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.card .s { font-size: 1.05rem; color: #8f98aa; margin-top: .3rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card.focus { border-color: #fff; transform: scale(1.06); background: #2a3140; box-shadow: 0 .8rem 2.4rem rgba(0,0,0,.6); }
+
+/* gomb (csoport oldalon, ablakokban) */
+.btn { flex: none; font-size: 1.5rem; padding: .9rem 2.2rem; border-radius: .8rem; background: #262b36; border: .25rem solid transparent; color: #fff; }
+.btn.focus { border-color: #fff; background: #3d5bd9; }
+
+/* csoport fejléc */
+.head { padding: 1rem 4rem 1.5rem; display: flex; gap: 2.5rem; }
+.head .cover { flex: none; width: 30rem; height: 16.875rem; border-radius: .8rem; background: #222835 center/cover; }
+.head h1 { font-size: 2.6rem; margin: 0 0 .5rem; }
+.head .sub { font-size: 1.4rem; color: #9fb4ff; margin-bottom: .8rem; }
+.head .desc { font-size: 1.3rem; line-height: 1.45; color: #c6ccd8; max-height: 9.5rem; overflow: hidden; max-width: 75rem; white-space: pre-line; }
+.head .facts { font-size: 1.15rem; color: #8f98aa; margin-top: .8rem; }
+
+.empty { margin: 4rem; font-size: 1.6rem; color: #8f98aa; line-height: 1.6; }
+.err { color: #ff9b9b; }
+
+/* lejátszó */
+#player { position: fixed; inset: 0; background: #000; display: none; z-index: 10; }
+#player.on { display: block; }
+#player video { width: 100%; height: 100%; object-fit: contain; background: #000; }
+#ov { position: absolute; inset: 0; pointer-events: none; transition: opacity .3s; }
+#ov.hide { opacity: 0; }
+#ov .top { position: absolute; left: 0; right: 0; top: 0; padding: 2.5rem 4rem 5rem; background: linear-gradient(rgba(0,0,0,.85), transparent); }
+#ov .top .t { font-size: 2rem; font-weight: 600; }
+#ov .top .s { font-size: 1.3rem; color: #aab3c5; margin-top: .4rem; }
+#ov .bot { position: absolute; left: 0; right: 0; bottom: 0; padding: 6rem 4rem 2.5rem; background: linear-gradient(transparent, rgba(0,0,0,.9)); }
+#chap { font-size: 2.4rem; font-weight: 700; margin-bottom: .3rem; }
+#chapnext { font-size: 1.3rem; color: #aab3c5; margin-bottom: 1.2rem; min-height: 1.6rem; }
+#bar { position: relative; height: .7rem; background: rgba(255,255,255,.25); border-radius: .35rem; }
+#bar .fill { position: absolute; left: 0; top: 0; bottom: 0; background: #e5484d; border-radius: .35rem; }
+#bar .tick { position: absolute; top: -.25rem; width: .2rem; height: 1.2rem; background: rgba(255,255,255,.7); }
+#bar .loop { position: absolute; top: -.4rem; bottom: -.4rem; border: .2rem solid #ff5c5c; border-radius: .3rem; background: rgba(255,92,92,.18); }
+#ov .line { white-space: nowrap; display: flex; align-items: center; gap: 2rem; margin-top: 1rem; font-size: 1.35rem; }
+#ov .time { min-width: 14rem; }
+#ov .pill { padding: .2rem .9rem; border-radius: 1rem; background: rgba(255,255,255,.15); }
+#ov .pill.hot { background: #e5484d; }
+#ploop { max-width: 38rem; overflow: hidden; text-overflow: ellipsis; }
+#ov .keys { margin-left: auto; display: flex; gap: 1.4rem; flex: none; color: #d0d5df; }
+.dot { display: inline-block; width: 1.1rem; height: 1.1rem; border-radius: .25rem; margin-right: .5rem; vertical-align: -.1rem; }
+.d-r { background: #e5484d; } .d-g { background: #30a46c; } .d-y { background: #f5d90a; } .d-b { background: #3e63dd; }
+#bigicon { position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%); font-size: 6rem; background: rgba(0,0,0,.5);
+  width: 11rem; height: 11rem; border-radius: 50%; display: none; align-items: center; justify-content: center; }
+#bigicon.on { display: flex; }
+
+/* ablak (folytatás / következő) */
+#modal { position: fixed; inset: 0; background: rgba(0,0,0,.7); display: none; align-items: center; justify-content: center; z-index: 20; }
+#modal.on { display: flex; }
+#modal .box { background: #1a1e26; border-radius: 1.2rem; padding: 2.5rem 3rem; min-width: 50rem; max-width: 80rem; }
+#modal h3 { font-size: 2rem; margin: 0 0 .6rem; }
+#modal p { font-size: 1.35rem; color: #aab3c5; margin: 0 0 2rem; }
+#modal .btns { display: flex; gap: 1.5rem; }
+
+#toast { position: fixed; left: 50%; top: 3rem; transform: translateX(-50%); background: rgba(30,34,44,.95); padding: 1rem 2rem;
+  border-radius: .8rem; font-size: 1.4rem; z-index: 30; display: none; }
+#toast.on { display: block; }
+#help { font-size: 1.1rem; color: #6f788a; margin-left: 2rem; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="nav"><span class="logo">Otthoni edzés</span><span id="tabs" style="display:flex;gap:1rem"></span><span id="clock"></span><span id="help">Nyilak: választás · OK: indítás · Vissza: vissza</span></div>
+  <div id="page"><div id="scroller"></div></div>
+</div>
+
+<div id="player">
+  <video id="video" preload="auto" playsinline></video>
+  <div id="bigicon"></div>
+  <div id="ov">
+    <div class="top"><div class="t" id="ptitle"></div><div class="s" id="psub"></div></div>
+    <div class="bot">
+      <div id="chap"></div><div id="chapnext"></div>
+      <div id="bar"><div class="fill" id="fill"></div></div>
+      <div class="line">
+        <span class="time" id="ptime">0:00 / 0:00</span>
+        <span class="pill" id="pspeed">1×</span>
+        <span class="pill" id="ploop" style="display:none"></span>
+        <span class="keys">
+          <span><i class="dot d-r"></i>Ismétlés</span><span><i class="dot d-g"></i>Lassítás</span>
+          <span><i class="dot d-y"></i>Normál tempó</span><span><i class="dot d-b"></i>Következő</span>
+          <span>◀ ▶ 10 mp</span><span id="updownhelp">▲ ▼ fejezet</span>
+        </span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="modal"><div class="box"><h3 id="mtitle"></h3><p id="mtext"></p><div class="btns" id="mbtns"></div></div></div>
+<div id="toast"></div>
+
+<script>
+'use strict';
+/* ---------- Távirányító-kódok (LG webOS) és billentyűzet a gépi teszthez ---------- */
+var K = { LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40, OK: 13, BACK: 461, ESC: 27, BKSP: 8,
+  RED: 403, GREEN: 404, YELLOW: 405, BLUE: 406, PLAY: 415, PAUSE: 19, PLAYPAUSE: 179, STOP: 413, REW: 412, FF: 417,
+  CHUP: 33, CHDOWN: 34 };
+/* Gépen teszteléshez: R/G/Y/B (piros/zöld/sárga/kék), szóköz = szünet */
+var KEYMAP = { 82: K.RED, 71: K.GREEN, 89: K.YELLOW, 66: K.BLUE, 32: K.PLAYPAUSE, 461: K.BACK, 27: K.BACK, 8: K.BACK };
+
+var CAT = null, PROG = {};
+var $ = function (id) { return document.getElementById(id); };
+
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+function mediaUrl(src, rel) { return '/m/' + encodeURIComponent(src) + '/' + rel.split('/').map(encodeURIComponent).join('/'); }
+function fmt(t) { t = Math.max(0, Math.floor(t || 0)); var h = Math.floor(t / 3600), m = Math.floor(t % 3600 / 60), s = t % 60;
+  return (h ? h + ':' + (m < 10 ? '0' : '') : '') + m + ':' + (s < 10 ? '0' : '') + s; }
+function item(id) { return CAT.items[id]; }
+function toast(msg, ms) { var t = $('toast'); t.textContent = msg; t.className = 'on'; clearTimeout(toast.h); toast.h = setTimeout(function () { t.className = ''; }, ms || 2500); }
+
+function api(path, body) {
+  return fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {})
+    .then(function (r) { return r.json(); });
+}
+function saveProgress(id, pos, dur, done, reset) {
+  var p = PROG[id] || {}; p.pos = pos; p.dur = dur; p.ts = Date.now() / 1000; if (done) p.done = true; if (reset) delete p.done; PROG[id] = p;
+  api('/api/progress', { id: id, pos: pos, dur: dur, done: !!done, reset: !!reset }).catch(function () {});
+}
+function frac(id) { var p = PROG[id]; return p && p.dur ? Math.min(1, p.pos / p.dur) : 0; }
+
+/* ---------- Oldalak ---------- */
+/* Egy oldal = sorok listája; minden sor fókuszálható elemek listája. A fókusz: {zone: 'nav'|'rows', r, c}. */
+var stack = [];          // vissza-verem: {kind, arg, focus}
+var cur = null;          // aktuális oldal: {kind, arg, rows:[{el, track, cards:[], ids:[], col, grid}], focus}
+var navTabs = [];        // [{label, kind, arg, el}]
+var navCol = 0;
+
+function buildTabs() {
+  navTabs = [{ label: 'Főoldal', kind: 'home' }];
+  CAT.sources.forEach(function (s) { navTabs.push({ label: s.title, kind: 'source', arg: s.id }); });
+  var box = $('tabs'); box.innerHTML = '';
+  navTabs.forEach(function (t, i) {
+    var el = document.createElement('span'); el.className = 'tab'; el.textContent = t.label; t.el = el;
+    el.onclick = function () { navCol = i; openTab(i); };
+    el.onmouseenter = function () { setFocus({ zone: 'nav', c: i }); };
+    box.appendChild(el);
+  });
+}
+function openTab(i) { stack = []; show(navTabs[i].kind, navTabs[i].arg, { zone: 'nav', c: i }); }
+
+function continueRow() {
+  var ids = Object.keys(PROG).filter(function (id) { var p = PROG[id]; return CAT.items[id] && p.pos > 15 && !p.done; });
+  ids.sort(function (a, b) { return (PROG[b].ts || 0) - (PROG[a].ts || 0); });
+  return ids.slice(0, 20);
+}
+
+function pageRows(kind, arg) {
+  var rows = [];
+  if (kind === 'home') {
+    var c = continueRow();
+    if (c.length) rows.push({ title: 'Folytatás', items: c });
+    var per = CAT.sources.map(function (s) { return s.home.map(function (i) { var r = s.rows[i]; return { title: r.title, sub: s.title, items: r.items }; }); });
+    var max = Math.max.apply(null, per.map(function (p) { return p.length; }).concat([0]));
+    for (var i = 0; i < max; i++) per.forEach(function (p) { if (p[i]) rows.push(p[i]); });
+  } else if (kind === 'source') {
+    var s = CAT.sources.filter(function (x) { return x.id === arg; })[0];
+    if (s) rows = s.rows.map(function (r) { return { title: r.title, items: r.items }; });
+  } else if (kind === 'group') {
+    var g = item(arg), per5 = [];
+    for (var j = 0; j < g.items.length; j += 5) per5.push({ items: g.items.slice(j, j + 5), grid: true, offset: j, playlist: g.items });
+    if (per5.length) per5[0].title = g.items.length + ' videó';
+    rows = [{ buttons: true }].concat(per5);
+  }
+  return rows;
+}
+
+function show(kind, arg, focus) {
+  cur = { kind: kind, arg: arg, rows: [] };
+  navTabs.forEach(function (t, i) { t.el.className = 'tab' + ((kind !== 'group' && t.kind === kind && t.arg === arg) ? ' active' : ''); });
+  var sc = $('scroller'); sc.innerHTML = ''; sc.style.transform = 'translateY(0)';
+  if (kind === 'group') sc.appendChild(groupHead(item(arg)));
+  var rows = pageRows(kind, arg);
+  if (kind === 'source') {
+    var s = CAT.sources.filter(function (x) { return x.id === arg; })[0];
+    if (s && s.error) sc.insertAdjacentHTML('beforeend', '<div class="empty err">Ezt a tárat nem sikerült beolvasni: ' + esc(s.error) + '<br>Ellenőrizd az útvonalat a tv_config.json fájlban.</div>');
+  }
+  if (!rows.length) sc.insertAdjacentHTML('beforeend', '<div class="empty">Itt még nincs videó.</div>');
+  rows.forEach(function (r) { cur.rows.push(renderRow(r)); });
+  setFocus(focus || (cur.rows.length ? { zone: 'rows', r: 0, c: 0 } : { zone: 'nav', c: 0 }));
+}
+
+function groupHead(g) {
+  var d = document.createElement('div'); d.className = 'head';
+  d.innerHTML = '<div class="cover" style="background-image:url(\'' + (g.thumb ? mediaUrl(g.src, g.thumb) : '') + '\')"></div>' +
+    '<div><h1>' + esc(g.title) + '</h1><div class="sub">' + esc(g.sub) + '</div><div class="desc">' + esc(g.desc) + '</div>' +
+    (g.facts && g.facts.length ? '<div class="facts">' + esc(g.facts.join('  ·  ')) + '</div>' : '') + '</div>';
+  return d;
+}
+
+function nextInGroup(g) {
+  for (var i = 0; i < g.items.length; i++) if (!(PROG[g.items[i]] && PROG[g.items[i]].done)) return i;
+  return 0;
+}
+
+function renderRow(r) {
+  var el = document.createElement('div'); el.className = 'row' + (r.grid ? ' grid' : '');
+  if (r.title) el.innerHTML = '<h2>' + esc(r.title) + (r.sub ? '<small>' + esc(r.sub) + '</small>' : '') + '</h2>';
+  var vp = document.createElement('div'); vp.className = 'viewport';
+  var tr = document.createElement('div'); tr.className = 'track'; vp.appendChild(tr); el.appendChild(vp);
+  $('scroller').appendChild(el);
+  var row = { el: el, track: tr, cards: [], ids: [], col: 0, grid: !!r.grid, acts: [] };
+  if (r.buttons) {
+    var g = item(cur.arg), n = nextInGroup(g), done = g.items.filter(function (i) { return PROG[i] && PROG[i].done; }).length;
+    var acts = [
+      { label: done && done < g.items.length ? '▶ Folytatás: ' + (n + 1) + '. videó' : '▶ Indítás az elejétől', fn: function () { play(g.items, done < g.items.length ? n : 0); } }
+    ];
+    if (done && done < g.items.length) acts.push({ label: 'Elejétől', fn: function () { play(g.items, 0, 0); } });
+    acts.forEach(function (a, i) {
+      var b = document.createElement('div'); b.className = 'btn'; b.textContent = a.label; tr.appendChild(b);
+      b.onclick = a.fn; b.onmouseenter = mouseFocus(row, i);
+      row.cards.push(b); row.ids.push(null); row.acts.push(a.fn);
+    });
+    if (done) tr.insertAdjacentHTML('beforeend', '<div style="align-self:center;font-size:1.3rem;color:#8f98aa">' + done + ' / ' + g.items.length + ' kész</div>');
+    return row;
+  }
+  var playlist = r.playlist || r.items.filter(function (id) { return item(id) && item(id).kind === 'video'; });
+  r.items.forEach(function (id, i) {
+    var it = item(id); if (!it) return;
+    var c = document.createElement('div'); c.className = 'card';
+    var badge = it.kind === 'group' ? it.items.length + ' videó' : (it.mins ? it.mins + ' perc' : '');
+    var f = it.kind === 'video' ? frac(id) : 0, done = PROG[id] && PROG[id].done;
+    c.innerHTML = '<div class="th' + (it.thumb ? '' : ' nothumb') + '">' + (it.kind === 'group' ? '<div class="grp"></div>' : '') +
+      (r.grid ? '<span class="num">' + (r.offset + i + 1) + '.</span>' : '') +
+      (done ? '<span class="done" style="' + (r.grid ? 'left:auto;right:.6rem' : '') + '">✓</span>' : '') +
+      (badge ? '<span class="badge">' + esc(badge) + '</span>' : '') +
+      (f > 0.01 && !done ? '<div class="pb" style="width:' + (f * 100).toFixed(1) + '%"></div>' : '') +
+      '</div><div class="tx"><div class="t">' + esc(it.title) + '</div><div class="s">' + esc(it.sub) + '</div></div>';
+    c.dataset.img = it.thumb ? mediaUrl(it.src, it.thumb) : '';
+    var idx = row.cards.length;
+    c.onclick = function () { setFocus({ zone: 'rows', r: cur.rows.indexOf(row), c: idx }); activate(); };
+    c.onmouseenter = mouseFocus(row, idx);
+    tr.appendChild(c); row.cards.push(c); row.ids.push(id);
+    row.acts.push(it.kind === 'group' ? function () { openGroup(id); } :
+      function () { var k = playlist.indexOf(id); askPlay(k >= 0 ? playlist : [id], k >= 0 ? k : 0); });
+  });
+  return row;
+}
+function mouseFocus(row, i) { return function () { var r = cur.rows.indexOf(row); if (r >= 0) setFocus({ zone: 'rows', r: r, c: i }, true); }; }
+
+function loadImgs(row, c) {
+  for (var i = Math.max(0, c - 2); i < Math.min(row.cards.length, c + 8); i++) {
+    var el = row.cards[i];
+    if (el.dataset.img) { el.firstChild.style.backgroundImage = "url('" + el.dataset.img + "')"; el.dataset.img = ''; }
+  }
+}
+
+/* ---------- Fókusz és görgetés ---------- */
+var focus = { zone: 'nav', c: 0 };
+function setFocus(f, fromMouse) {
+  var old = document.querySelectorAll('.focus'); for (var i = 0; i < old.length; i++) old[i].classList.remove('focus');
+  focus = f;
+  if (f.zone === 'rows' && !cur.rows[f.r]) { if (!cur.rows.length) f = focus = { zone: 'nav', c: 0 }; else f.r = cur.rows.length - 1; }
+  if (f.zone === 'nav') { navTabs[f.c].el.classList.add('focus'); navCol = f.c; scrollTo(-1); return; }
+  var row = cur.rows[f.r]; if (!row || !row.cards.length) return;
+  f.c = Math.max(0, Math.min(f.c, row.cards.length - 1)); row.col = f.c;
+  row.cards[f.c].classList.add('focus');
+  if (!row.grid && !fromMouse) {
+    var first = row.cards[0].offsetLeft, off = f.c < 1 ? 0 : row.cards[f.c - 1].offsetLeft - first;
+    var max = row.track.scrollWidth - row.el.clientWidth; off = Math.max(0, Math.min(off, Math.max(0, max)));
+    row.track.style.transform = 'translateX(' + (-off) + 'px)';
+  }
+  for (var r = Math.max(0, f.r - 1); r <= Math.min(cur.rows.length - 1, f.r + 2); r++) loadImgs(cur.rows[r], r === f.r ? f.c : cur.rows[r].col);
+  if (!fromMouse) scrollTo(f.r);
+}
+function scrollTo(r) {
+  var sc = $('scroller'), y = 0;
+  if (r > 0) {
+    var el = cur.rows[r].el, pageH = $('page').clientHeight;
+    y = el.offsetTop - pageH * 0.18;
+    y = Math.max(0, Math.min(y, sc.scrollHeight - pageH));
+  }
+  sc.style.transform = 'translateY(' + (-y) + 'px)';
+}
+
+function moveRows(dr, dc) {
+  if (focus.zone === 'nav') {
+    if (dc) setFocus({ zone: 'nav', c: Math.max(0, Math.min(navTabs.length - 1, focus.c + dc)) });
+    else if (dr > 0 && cur.rows.length) setFocus({ zone: 'rows', r: 0, c: cur.rows[0].col });
+    return;
+  }
+  if (dc) return setFocus({ zone: 'rows', r: focus.r, c: focus.c + dc });
+  var nr = focus.r + dr;
+  if (nr < 0) return setFocus({ zone: 'nav', c: navCol });
+  if (nr >= cur.rows.length) return;
+  var from = cur.rows[focus.r], to = cur.rows[nr];
+  var c = (from.grid && to.grid) ? focus.c : to.col;
+  setFocus({ zone: 'rows', r: nr, c: c });
+}
+
+function activate() {
+  if (focus.zone === 'nav') return openTab(focus.c);
+  var row = cur.rows[focus.r]; if (row && row.acts[focus.c]) row.acts[focus.c]();
+}
+function openGroup(id) {
+  stack.push({ kind: cur.kind, arg: cur.arg, focus: focus });
+  show('group', id, { zone: 'rows', r: 0, c: 0 });
+}
+function back() {
+  if (stack.length) { var s = stack.pop(); show(s.kind, s.arg, s.focus); return; }
+  if (cur.kind !== 'home') { show('home', null, { zone: 'nav', c: 0 }); return; }
+  if (focus.zone !== 'nav') setFocus({ zone: 'nav', c: 0 });
+}
+function refresh() { if (cur) { var f = focus; show(cur.kind, cur.arg, f); } }
+
+/* ---------- Ablak (modal) ---------- */
+var modal = null;
+function openModal(title, text, buttons) {
+  modal = { buttons: buttons, i: 0 };
+  $('mtitle').textContent = title; $('mtext').textContent = text || '';
+  var box = $('mbtns'); box.innerHTML = '';
+  buttons.forEach(function (b, i) {
+    var el = document.createElement('div'); el.className = 'btn'; el.textContent = b.label; b.el = el; box.appendChild(el);
+    el.onclick = function () { closeModal(); b.fn(); };
+    el.onmouseenter = function () { modalFocus(i); };
+  });
+  $('modal').className = 'on'; modalFocus(0);
+}
+function modalFocus(i) { modal.i = i; modal.buttons.forEach(function (b, j) { b.el.className = 'btn' + (i === j ? ' focus' : ''); }); }
+function closeModal() { modal = null; $('modal').className = ''; }
+function modalKey(k) {
+  if (k === K.LEFT) modalFocus(Math.max(0, modal.i - 1));
+  else if (k === K.RIGHT) modalFocus(Math.min(modal.buttons.length - 1, modal.i + 1));
+  else if (k === K.OK) { var b = modal.buttons[modal.i]; closeModal(); b.fn(); }
+  else if (k === K.BACK) { var c = modal.cancel; closeModal(); if (c) c(); }
+}
+
+/* ---------- Lejátszó ---------- */
+var P = null;   // {list, idx, id, it, loop:{a,b,chap}, speeds}
+var SPEEDS = [1, 0.75, 0.5];
+var v = $('video');
+
+function askPlay(list, idx) {
+  var id = list[idx], p = PROG[id];
+  if (p && p.pos > 15 && !p.done && p.dur && p.pos < p.dur - 20) {
+    openModal(item(id).title, 'Már elkezdted: ' + fmt(p.pos) + ' / ' + fmt(p.dur), [
+      { label: '▶ Folytatás innen: ' + fmt(p.pos), fn: function () { play(list, idx, p.pos); } },
+      { label: 'Elölről', fn: function () { play(list, idx, 0); } }
+    ]);
+  } else play(list, idx, 0);
+}
+
+function play(list, idx, start) {
+  var id = list[idx], it = item(id);
+  if (!it) return;
+  if (start == null) { var p = PROG[id]; start = (p && !p.done && p.pos > 15 && p.dur && p.pos < p.dur - 20) ? p.pos : 0; }
+  P = { list: list, idx: idx, id: id, it: it, loop: null, sp: 0, lastSave: 0 };
+  $('player').className = 'on';
+  $('ptitle').textContent = it.title;
+  $('psub').textContent = it.sub + (list.length > 1 ? '   ·   ' + (idx + 1) + ' / ' + list.length : '');
+  $('updownhelp').textContent = it.chapters && it.chapters.length ? '▲ ▼ gyakorlat' : '▲ ▼ 1 perc';
+  var bar = $('bar'); bar.innerHTML = '<div class="fill" id="fill"></div>';
+  v.playbackRate = 1; updateBadges();
+  v.src = mediaUrl(it.src, it.file);
+  v.onloadedmetadata = function () {
+    if (start > 0) v.currentTime = start;
+    var d = v.duration || 0;
+    (it.chapters || []).forEach(function (c) { if (c.start > 0 && d) bar.insertAdjacentHTML('beforeend', '<div class="tick" style="left:' + (c.start / d * 100) + '%"></div>'); });
+    v.play().catch(function () {});
+  };
+  v.load();
+  showOv();
+}
+
+function chapterAt(t) {
+  var ch = P.it.chapters || [], i = -1;
+  for (var j = 0; j < ch.length; j++) if (ch[j].start <= t + 0.3) i = j;
+  return i;
+}
+function chapEnd(i) { var ch = P.it.chapters; return i + 1 < ch.length ? ch[i + 1].start : (v.duration || 0); }
+
+function tick() {
+  if (!P) return;
+  var t = v.currentTime, d = v.duration || 0;
+  if (P.loop && P.loop.b != null && t >= P.loop.b - 0.15) { v.currentTime = P.loop.a; t = P.loop.a; }
+  $('fill').style.width = d ? (t / d * 100) + '%' : '0';
+  $('ptime').textContent = fmt(t) + ' / ' + fmt(d);
+  var i = chapterAt(t), ch = P.it.chapters || [];
+  $('chap').textContent = i >= 0 ? ch[i].title : '';
+  $('chapnext').textContent = i >= 0 && i + 1 < ch.length ? 'Következik: ' + ch[i + 1].title + '  (' + fmt(ch[i + 1].start - t) + ')' : '';
+  if (Date.now() - P.lastSave > 10000 && t > 1) { P.lastSave = Date.now(); saveProgress(P.id, t, d, d && t > d * 0.92); }
+}
+v.addEventListener('timeupdate', tick);
+v.addEventListener('ended', function () {
+  if (!P) return;
+  saveProgress(P.id, v.duration, v.duration, true);
+  var n = P.idx + 1;
+  if (n < P.list.length) {
+    var list = P.list;
+    openModal('Kész! 💪', 'Következő: ' + item(list[n]).title, [
+      { label: '▶ Következő indítása', fn: function () { play(list, n, 0); } },
+      { label: 'Kilépés', fn: stopPlayer }
+    ]);
+    modal.cancel = stopPlayer;
+  } else { toast('Kész! 💪'); stopPlayer(); }
+});
+v.addEventListener('error', function () { if (P) toast('Ez a videó nem játszható le: ' + P.it.file, 5000); });
+v.addEventListener('waiting', function () { bigIcon('⏳'); });
+v.addEventListener('playing', function () { bigIcon(''); });
+
+var ovTimer = null;
+function showOv(ms) {
+  $('ov').className = ''; clearTimeout(ovTimer);
+  ovTimer = setTimeout(function () { if (P && !v.paused) $('ov').className = 'hide'; }, ms || 4000);
+}
+function bigIcon(s) { var b = $('bigicon'); b.textContent = s; b.className = s ? 'on' : ''; }
+function updateBadges() {
+  var sp = SPEEDS[P ? P.sp : 0];
+  var e = $('pspeed'); e.textContent = (sp === 1 ? '1' : String(sp).replace('.', ',')) + '×'; e.className = 'pill' + (sp !== 1 ? ' hot' : '');
+  var l = $('ploop'), bar = $('bar'), old = bar.querySelector('.loop'); if (old) bar.removeChild(old);
+  if (P && P.loop) {
+    l.style.display = ''; l.className = 'pill hot';
+    l.textContent = P.loop.b == null ? 'Ismétlés ' + fmt(P.loop.a) + '-tól: piros a végén' :
+      (P.loop.chap != null ? '🔁 ' + P.it.chapters[P.loop.chap].title : '🔁 Ismétlés ' + fmt(P.loop.a) + ' – ' + fmt(P.loop.b));
+    var d = v.duration;
+    if (d && P.loop.b != null) bar.insertAdjacentHTML('beforeend', '<div class="loop" style="left:' + (P.loop.a / d * 100) + '%;width:' + ((P.loop.b - P.loop.a) / d * 100) + '%"></div>');
+  } else l.style.display = 'none';
+}
+function seek(dt) {
+  var d = v.duration || 0; v.currentTime = Math.max(0, Math.min(d ? d - 1 : 1e9, v.currentTime + dt));
+  if (P.loop && P.loop.b != null && (v.currentTime < P.loop.a || v.currentTime > P.loop.b)) { P.loop = null; updateBadges(); toast('Ismétlés kikapcsolva'); }
+}
+function jumpChapter(dir) {
+  var ch = P.it.chapters || [];
+  if (!ch.length) return seek(dir * 60);
+  var i = chapterAt(v.currentTime);
+  if (dir < 0 && i >= 0 && v.currentTime - ch[i].start > 4) dir = 0;  // előbb a gyakorlat elejére
+  var n = Math.max(0, Math.min(ch.length - 1, i + dir));
+  if (P.loop) { P.loop = null; updateBadges(); }
+  v.currentTime = ch[n].start + 0.05;
+}
+function toggleLoop() {
+  var ch = P.it.chapters || [], t = v.currentTime;
+  if (P.loop && P.loop.b == null) { // A-B: második nyomás = B pont
+    if (t > P.loop.a + 1) { P.loop.b = t; v.currentTime = P.loop.a; toast('Ismétlés be'); } else P.loop = null;
+  } else if (P.loop) { P.loop = null; toast('Ismétlés kikapcsolva'); }
+  else if (ch.length) { var i = Math.max(0, chapterAt(t)); P.loop = { a: ch[i].start, b: chapEnd(i), chap: i }; toast('Ez a gyakorlat ismétlődik'); }
+  else { P.loop = { a: t, b: null }; toast('A pont rögzítve – a végpontnál nyomd meg újra a pirosat'); }
+  updateBadges();
+}
+function setSpeed(i) { P.sp = i; v.playbackRate = SPEEDS[i]; updateBadges(); toast('Tempó: ' + $('pspeed').textContent); }
+function stopPlayer() {
+  if (!P) return;
+  var t = v.currentTime, d = v.duration || 0;
+  if (t > 1) saveProgress(P.id, t, d, d && t > d * 0.92);
+  v.pause(); v.removeAttribute('src'); v.load();
+  P = null; $('player').className = ''; $('toast').className = ''; refresh();
+}
+function playerKey(k) {
+  showOv();
+  switch (k) {
+    case K.OK: case K.PLAYPAUSE: if (v.paused) { v.play(); bigIcon(''); } else { v.pause(); bigIcon('❚❚'); showOv(1e9); } break;
+    case K.PLAY: v.play(); bigIcon(''); break;
+    case K.PAUSE: v.pause(); bigIcon('❚❚'); showOv(1e9); break;
+    case K.LEFT: seek(-10); break;
+    case K.RIGHT: seek(10); break;
+    case K.REW: seek(-30); break;
+    case K.FF: seek(30); break;
+    case K.UP: case K.CHUP: jumpChapter(-1); break;
+    case K.DOWN: case K.CHDOWN: jumpChapter(1); break;
+    case K.RED: toggleLoop(); break;
+    case K.GREEN: setSpeed((P.sp + 1) % SPEEDS.length); break;
+    case K.YELLOW: setSpeed(0); break;
+    case K.BLUE:
+      if (P.idx + 1 < P.list.length) { var t = v.currentTime, d = v.duration || 0; if (t > 1) saveProgress(P.id, t, d, d && t > d * 0.92); play(P.list, P.idx + 1, 0); }
+      else toast('Ez az utolsó videó');
+      break;
+    case K.STOP: case K.BACK: stopPlayer(); break;
+  }
+}
+
+/* ---------- Billentyűk ---------- */
+function onBack() { if (modal) modalKey(K.BACK); else if (P) playerKey(K.BACK); else back(); }
+/* A böngésző saját Vissza-kezelése ellen: mindig van egy "álló" előzmény-bejegyzés, amit visszakapunk. */
+var lastBackKey = 0;
+history.pushState({ tv: 1 }, '');
+window.addEventListener('popstate', function () {
+  history.pushState({ tv: 1 }, '');
+  if (CAT && Date.now() - lastBackKey > 400) onBack();
+});
+document.addEventListener('keydown', function (e) {
+  var k = KEYMAP[e.keyCode] || e.keyCode;
+  if (k === K.BACK) lastBackKey = Date.now();
+  if (e.key === 'MediaPlayPause') k = K.PLAYPAUSE;
+  if (!CAT) return;
+  var handled = true;
+  if (modal) modalKey(k);
+  else if (P) playerKey(k);
+  else switch (k) {
+    case K.LEFT: moveRows(0, -1); break;
+    case K.RIGHT: moveRows(0, 1); break;
+    case K.UP: moveRows(-1, 0); break;
+    case K.DOWN: moveRows(1, 0); break;
+    case K.OK: activate(); break;
+    case K.BACK: back(); break;
+    default: handled = false;
+  }
+  if (handled) e.preventDefault();
+}, true);
+
+function clock() { var d = new Date(); $('clock').textContent = d.getHours() + ':' + ('0' + d.getMinutes()).slice(-2); }
+setInterval(clock, 20000); clock();
+
+/* ---------- Indulás ---------- */
+Promise.all([api('/api/catalog'), api('/api/progress').catch(function () { return {}; })]).then(function (res) {
+  CAT = res[0]; PROG = res[1] || {};
+  buildTabs(); show('home', null);
+}).catch(function (e) {
+  $('scroller').innerHTML = '<div class="empty err">Nem sikerült betölteni a katalógust: ' + esc(e) + '</div>';
+});
+</script>
+</body>
+</html>

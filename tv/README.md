@@ -1,0 +1,54 @@
+# Otthoni edzés – közös TV-s felület
+
+A letöltött edzésvideó-tárakat (Lexfit, Paola Pilates, később YouTube/Reels) egy főoldalon kínálja az LG TV böngészőjében, távirányítós vezérléssel. Külön app nem kell: a gépen (később a NAS-on) futó kis szerver kiadja az oldalt és a videókat a helyi hálózaton.
+
+## Indítás
+
+1. Dupla kattintás a `tv_start.bat`-ra. Első indításkor létrejön a `tv_config.json` (alapból `F:\Lexfit` és `D:\Paola`).
+2. A Windows tűzfal rákérdezhet: engedélyezd a **magánhálózaton**.
+3. Az ablak kiírja a címet, pl. `http://192.168.1.20:8800`. Ezt nyisd meg a TV **Webböngésző** alkalmazásában, és tedd könyvjelzőbe (vagy a TV kezdőképernyőjére).
+
+Csak a Python beépített moduljait használja, telepíteni nem kell semmit.
+
+## Távirányító
+
+| Gomb | Böngészés | Lejátszás közben |
+|---|---|---|
+| Nyilak | választás | ◀ ▶ 10 mp vissza/előre, ▲ ▼ előző/következő gyakorlat (Lexfit), fejezet nélkül 1 perc |
+| OK | megnyitás / indítás | szünet / folytatás |
+| Vissza | vissza | kilépés (a hely mentődik) |
+| 🔴 Piros | | ismétlés: Lexfitnél az aktuális gyakorlat ismétlődik; máshol 1. nyomás = kezdőpont, 2. = végpont, 3. = ki |
+| 🟢 Zöld | | lassítás: 0,75× → 0,5× → 1× |
+| 🟡 Sárga | | vissza normál tempóra |
+| 🔵 Kék | | következő videó (programban, sorban) |
+| ⏪ ⏩ | | 30 mp vissza/előre |
+
+A gépen billentyűzettel is kipróbálható: nyilak, Enter, Esc, és R/G/Y/B a színes gombok helyett.
+
+A TV megjegyzi, hol tartasz (a szerveren, `tv_progress.json`): a félbehagyott videók a főoldal **Folytatás** sorában vannak, a kész videókon pipa, a programoknál „Folytatás: N. videó” gomb.
+
+## Források (`tv_config.json`)
+
+```json
+{
+  "port": 8800,
+  "sources": [
+    {"id": "lexfit", "type": "lexfit", "title": "Lexfit",        "path": "F:\\Lexfit"},
+    {"id": "paola",  "type": "paola",  "title": "Paola Pilates", "path": "D:\\Paola"},
+    {"id": "yt",     "type": "folder", "title": "YouTube",       "path": "E:\\Letoltesek\\YouTube"}
+  ]
+}
+```
+
+* `lexfit`, `paola`: a letöltők által készített tükör (`library.json`). Programok, kihívások, gyűjtemények és kategóriák az eredeti sorrendben; csak a ténylegesen letöltött videók jelennek meg.
+* `folder`: bármilyen videómappa (YouTube, Reels). Almappánként egy sor; ha a videó mellett van yt-dlp `.info.json`, abból jön a cím, a leírás és a fejezetek, az azonos nevű kép pedig a borító.
+
+**NAS-ra költözéskor** csak a `path` értékeket kell átírni (pl. `\\NAS\video\Lexfit`, a JSON-ban dupla perjellel: `"\\\\NAS\\video\\Lexfit"`), mert minden videó relatív úttal szerepel. Ha a szerver maga is a NAS-ra/Proxmoxra kerül, ott ugyanígy `python3 tv_server.py` indítja, és a TV-n a könyvjelzőt kell az új címre állítani.
+
+`id` ne változzon, mert a mentett haladás ehhez kötődik. Új forrástípushoz a `tv_adapters.py` `ADAPTERS` táblájába kell egy függvény.
+
+## Megjegyzések
+
+* A felület 1920 és 3840 (4K) széles nézetre is arányosan méreteződik.
+* A szerver csak a helyi hálózaton érdemes, jelszó nincs rajta.
+* A katalógus a `library.json` változásakor magától frissül; mappás forrás új videóihoz indítsd újra a szervert.
