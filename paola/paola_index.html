@@ -100,7 +100,7 @@ function card(p) {
       <div class="meta">${[v.level && v.level + '. szint', v.format].filter(Boolean).join(' · ')}</div></div></a>`; }
   const c = p.c;
   return `<a class="card" href="#/c/${enc(c.slug)}">${c.posterFile ? `<img class="img" loading="lazy" src="${esc(encodeURI(c.posterFile))}" alt="">` : '<div class="img"></div>'}
-    <span class="kind">Gyűjtemény</span><div class="b"><div class="t">${esc(c.title)}</div><div class="meta">${[p.have && p.have + ' videó', p.locked && '🔒 ' + p.locked + ' külön megvásárolható'].filter(Boolean).join(' · ')}</div></div></a>`;
+    <span class="kind">Gyűjtemény</span><div class="b"><div class="t">${esc(c.title)}</div><div class="meta">${c.items.length} videó${p.have < c.items.length - p.locked ? ` (${p.have} letöltve)` : ''}${p.locked ? ` · 🔒 ${p.locked} külön megvásárolható` : ''}</div></div></a>`;
 }
 function rows(list) {
   return list.map(slug => { const cat = CAT[slug]; if (!cat) return '';
