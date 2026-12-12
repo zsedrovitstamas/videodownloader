@@ -244,12 +244,23 @@ class Handler(BaseHTTPRequestHandler):
                 left -= len(buf)
 
 
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        # a böngésző (TV) gyakran bontja a kapcsolatot, pl. tekeréskor: ez nem hiba
+        if isinstance(sys.exc_info()[1], (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, TimeoutError)):
+            return
+        super().handle_error(request, client_address)
+
+
 def lan_ips():
-    ips = set()
+    """Az alapértelmezett útvonal címe (ezt látja a TV), utána a többi (VPN, WSL, VirtualBox...)."""
+    main, ips = None, set()
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect(("10.255.255.255", 1))
-        ips.add(s.getsockname()[0])
+        s.connect(("192.0.2.1", 9))  # nem küld csomagot, csak kiválasztja a kimenő hálózati kártyát
+        main = s.getsockname()[0]
         s.close()
     except OSError:
         pass
@@ -258,7 +269,8 @@ def lan_ips():
             ips.add(info[4][0])
     except OSError:
         pass
-    return sorted(i for i in ips if not i.startswith("127."))
+    rest = sorted(i for i in ips if not i.startswith("127.") and i != main)
+    return ([main] if main else []), rest
 
 
 def main():
@@ -280,11 +292,13 @@ def main():
     Handler.prog = Progress(prog_path)
     print("Tárak beolvasása...")
     Handler.lib.catalog()
-    srv = ThreadingHTTPServer(("0.0.0.0", port), Handler)
-    srv.daemon_threads = True
+    srv = Server(("0.0.0.0", port), Handler)
+    main_ip, other = lan_ips()
     print("\nKész. A TV böngészőjében ezt a címet nyisd meg:")
-    for ip in lan_ips() or ["<a gép IP-címe>"]:
+    for ip in main_ip or other[:1] or ["<a gép IP-címe>"]:
         print(f"    http://{ip}:{port}")
+    if main_ip and other:
+        print("(Ha ez nem érhető el a TV-ről, a gép további címei: " + ", ".join(other) + ")")
     print(f"Ezen a gépen: http://localhost:{port}\nLeállítás: Ctrl+C vagy zárd be az ablakot.")
     try:
         srv.serve_forever()
