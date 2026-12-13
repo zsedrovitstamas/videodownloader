@@ -9,6 +9,7 @@ Háromféleképpen használható, mind ugyanazt a motort használja:
 | **Böngészős oldal** (több link beillesztése, élő napló) | `start_web.bat` (Linux/macOS: `./start.sh web`) |
 | Kis grafikus ablak (csak Shortok) | `start.bat` (Linux/macOS: `./start.sh`) |
 | Parancssor | `python shorts_downloader.py …` vagy `python long_videos.py …` |
+| **Média letöltő** (FB-csoportposztok képei, videók, mp3) | `start_media.bat` (Linux/macOS: `./start.sh media`) |
 
 > Csak olyan tartalmat tölts le, amelyhez jogod van (saját videó, engedéllyel, személyes használatra).
 
@@ -35,6 +36,19 @@ A `start_web.bat` egy helyi szervert indít, az oldal a `http://127.0.0.1:8765/`
 * **Szűrés cím alapján**: lásd lent, a „Reklámok kiszűrése, csak az edzések” részt.
 * **Legfeljebb**: forrásonként legfeljebb ennyi *új* videót tölt le, a legfrissebbektől kezdve. A már letöltöttek nem számítanak bele.
 * Másik portra: `python web_app.py --port 9000`.
+
+## Média letöltő (zene, csoportos képek és videók)
+
+Külön alkalmazás, indítása: **`start_media.bat`** (Linux/macOS: `./start.sh media`), a böngészőben a `http://127.0.0.1:8766/` címen nyílik meg. Soronként egy link, vegyesen is:
+
+* **Facebook-csoport posztja** (`…/groups/…/posts/…`): a poszt képei (gallery-dl) és a videója (yt-dlp). Fájlnév: posztazonosító + sorszám, mappa: `Facebook\csoport_<azonosító>`.
+* **Facebook watch / Reels, YouTube**: videó; `Facebook\videók`, `YouTube\<csatorna>`.
+* **Mit töltsön le**: videó, csak hang (mp3, zenei felvételekhez), videó + mp3, vagy csak képek.
+* Újrafuttatáskor a már letöltötteket kihagyja; a sikertelen linkek a célmappa `sikertelen_linkek.txt` fájljába kerülnek.
+* Nyilvános csoporthoz nem kell bejelentkezés. Zárt csoporthoz Firefoxot vagy cookies.txt-t válassz (a Chrome/Edge sütijeit Windowson a program nem tudja kiolvasni).
+* A hozzászólásokban lévő képeket nem tölti le, csak a posztét.
+
+Parancssor: `python media_downloader.py link1 link2 --mode audio -o D:\Média` vagy `--file linkek.txt`.
 
 ## Facebook Reels
 
