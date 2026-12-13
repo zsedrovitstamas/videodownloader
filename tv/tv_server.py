@@ -38,6 +38,7 @@ DEFAULT_CONFIG = {
     "sources": [
         {"id": "lexfit", "type": "lexfit", "title": "Lexfit", "path": "F:\\Lexfit"},
         {"id": "paola", "type": "paola", "title": "Paola Pilates", "path": "D:\\Paola"},
+        {"id": "kineto", "type": "kineto", "title": "Kineto-flex", "path": "D:\\Kineto"},
     ],
 }
 CHUNK = 1024 * 1024
@@ -60,11 +61,13 @@ class Library:
     def _stamp(self):
         st = []
         for s in self.sources:
-            p = self.roots[s["id"]] / "library.json"
-            try:
-                st.append(p.stat().st_mtime)
-            except OSError:
-                st.append(None)
+            root = self.roots[s["id"]]
+            for p in [root / "library.json", root / "kurzus.json", *sorted(root.glob("*/kurzus.json"))]:
+                try:
+                    st.append((p.name, p.stat().st_mtime))
+                except OSError:
+                    pass
+            st.append(s["id"])
         return st
 
     def catalog(self, force=False) -> bytes:

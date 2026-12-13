@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
 VIDEO_EXT = {".mp4", ".m4v", ".webm", ".mov", ".mkv"}
@@ -231,4 +232,95 @@ def folder(sid: str, root: Path) -> dict:
     return {"items": items, "rows": rows, "home": list(range(min(1, len(rows))))}
 
 
-ADAPTERS = {"lexfit": lexfit, "paola": paola, "folder": folder}
+# ---------------------------------------------------------------- Kineto-flex (LearnWorlds kurzus)
+
+_LEVEL = re.compile(r"^(.*?)\s+(Beginner|Intermediate|Advanced)\b", re.I)
+_FOLLOW = re.compile(r"^Follow-?along version:?\s*", re.I)
+
+
+def _course_dirs(root: Path) -> list[Path]:
+    """A kurzus mappája (kurzus.json) – maga a gyökér, vagy a közvetlen almappái (több kurzus)."""
+    if (root / "kurzus.json").is_file():
+        return [root]
+    return sorted(p.parent for p in root.glob("*/kurzus.json"))
+
+
+def kineto(sid: str, root: Path) -> dict:
+    """A kineto_letolto.py tükre. Edzés-szekció (több gyakorlatvideó) = csoport, a bevezető olvasnivaló
+    szövege a leírása; a follow-along szekció egyetlen videója közvetlenül a sorba kerül.
+    Soronként egy kurzusrész (Hip Mobility, Pancake, …), előtte a bevezető videók, és egy külön
+    'Follow-along edzések' sor."""
+    items, rows, home = {}, [], []
+    dirs = _course_dirs(root)
+    if not dirs:
+        raise FileNotFoundError(f"nincs kurzus.json: {root}")
+    for cdir in dirs:
+        lib = _load(cdir / "kurzus.json")
+        pre = cdir.relative_to(root).as_posix()
+        rel = lambda f: f if pre == "." else f"{pre}/{f}"
+        ctitle = lib.get("course", {}).get("title") or cdir.name
+        parts: dict[str, list] = {}
+        intro, follow = [], []
+        for si, s in enumerate(lib.get("sections", []), 1):
+            title = s.get("title") or f"{si}. szekció"
+            is_follow = bool(_FOLLOW.match(title))
+            base = _FOLLOW.sub("", title)
+            m = _LEVEL.match(base)
+            part = m.group(1).strip() if m else None
+            text = "\n\n".join(_html_text(u.get("html")) for u in s.get("units", [])
+                                 if u.get("type") in ("pbEbook", "ebook") and u.get("html"))
+            vids = []
+            for u in s.get("units", []):
+                if u.get("type") != "ivideo" or not u.get("file") or not _exists(root, rel(u["file"])):
+                    continue
+                vid = f"{sid}:v:{u['id']}"
+                items[vid] = dict(
+                    kind="video", src=sid, title=u.get("title") or "",
+                    sub=_join(base if not is_follow else "Follow-along",
+                              f"{_mins(u['duration'])} perc" if u.get("duration") else None),
+                    desc=u.get("description") or "", mins=_mins(u.get("duration")),
+                    thumb=rel(u["thumb"]) if u.get("thumb") and _exists(root, rel(u["thumb"])) else None,
+                    file=rel(u["file"]), chapters=[],
+                )
+                vids.append(vid)
+            if not vids:
+                continue
+            if len(vids) == 1 and (is_follow or not part):
+                v = items[vids[0]]
+                if is_follow:
+                    v["title"] = f"{base} (follow-along)"
+                    v["sub"] = _join("Follow-along", f"{v['mins']} perc" if v.get("mins") else None)
+                    follow.append(vids[0])
+                (parts.setdefault(part, []) if part else intro).append(vids[0])
+                continue
+            mins = sum(items[v].get("mins") or 0 for v in vids)
+            gid, g = _group(sid, s.get("id") or str(si), title, vids,
+                            sub=_join(f"{len(vids)} gyakorlat külön videóban", f"{mins} perc" if mins else None),
+                            desc=text, thumb=next((items[v]["thumb"] for v in vids if items[v].get("thumb")), None),
+                            facts=[])
+            items[gid] = g
+            (parts.setdefault(part, []) if part else intro).append(gid)
+        prefix = f"{ctitle}: " if len(dirs) > 1 else ""
+        if follow:
+            home.append(len(rows))
+            rows.append({"title": prefix + "Follow-along edzések", "items": follow})
+        for part, ids in parts.items():
+            if len(home) < 2:
+                home.append(len(rows))
+            rows.append({"title": prefix + part, "items": ids})
+        if intro:
+            rows.append({"title": prefix + "Bevezető és alapok", "items": intro})
+    return {"items": items, "rows": rows, "home": home or list(range(min(2, len(rows))))}
+
+
+def _html_text(html: str | None) -> str:
+    """Az olvasnivaló HTML-jéből egyszerű szöveg a TV-s leírásmezőhöz."""
+    t = re.sub(r"<(br|/p|/div|/h[1-6]|/li)\s*/?>", "\n", html or "", flags=re.I)
+    t = re.sub(r"<li[^>]*>", "• ", t, flags=re.I)
+    t = re.sub(r"<[^>]+>", "", t)
+    t = t.replace("&nbsp;", " ").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"')
+    t = re.sub(r"[ \t]+", " ", t)
+    return re.sub(r"\n\s*\n+", "\n", t).strip()
+
+
+ADAPTERS = {"lexfit": lexfit, "paola": paola, "kineto": kineto, "folder": folder}

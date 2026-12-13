@@ -4,7 +4,7 @@ A letöltött edzésvideó-tárakat (Lexfit, Paola Pilates, később YouTube/Ree
 
 ## Indítás
 
-1. Dupla kattintás a `tv_start.bat`-ra. Első indításkor létrejön a `tv_config.json` (alapból `F:\Lexfit` és `D:\Paola`).
+1. Dupla kattintás a `tv_start.bat`-ra. Első indításkor létrejön a `tv_config.json` (alapból `F:\Lexfit`, `D:\Paola` és `D:\Kineto`). Ha már megvan, az új forrást kézzel kell beleírni (lásd lent).
 2. A Windows tűzfal rákérdezhet: engedélyezd a **magánhálózaton**.
 3. Az ablak kiírja a címet, pl. `http://192.168.1.20:8800`. Ezt nyisd meg a TV **Webböngésző** alkalmazásában, és tedd könyvjelzőbe (vagy a TV kezdőképernyőjére).
 
@@ -35,12 +35,14 @@ A TV megjegyzi, hol tartasz (a szerveren, `tv_progress.json`): a félbehagyott v
   "sources": [
     {"id": "lexfit", "type": "lexfit", "title": "Lexfit",        "path": "F:\\Lexfit"},
     {"id": "paola",  "type": "paola",  "title": "Paola Pilates", "path": "D:\\Paola"},
+    {"id": "kineto", "type": "kineto", "title": "Kineto-flex",   "path": "D:\\Kineto"},
     {"id": "yt",     "type": "folder", "title": "YouTube",       "path": "E:\\Letoltesek\\YouTube"}
   ]
 }
 ```
 
 * `lexfit`, `paola`: a letöltők által készített tükör (`library.json`). Programok, kihívások, gyűjtemények és kategóriák az eredeti sorrendben; csak a ténylegesen letöltött videók jelennek meg.
+* `kineto`: a `kineto_letolto.py` tükre (a célmappa, benne a kurzus mappájával és `kurzus.json`-nal; több kurzus is lehet egymás mellett). Soronként egy kurzusrész (Hip Mobility, Pancake, Front Split, Middle Split): az edzések csoportként (a gyakorlatok külön videóban, sorrendben, a leírás a bevezető szöveg), mellettük a follow-along változat. Külön sor: **Follow-along edzések**, és a bevezető, alapozó videók.
 * `folder`: bármilyen videómappa (YouTube, Reels). Almappánként egy sor; ha a videó mellett van yt-dlp `.info.json`, abból jön a cím, a leírás és a fejezetek, az azonos nevű kép pedig a borító.
 
 **NAS-ra költözéskor** csak a `path` értékeket kell átírni (pl. `\\NAS\video\Lexfit`, a JSON-ban dupla perjellel: `"\\\\NAS\\video\\Lexfit"`), mert minden videó relatív úttal szerepel. Ha a szerver maga is a NAS-ra/Proxmoxra kerül, ott ugyanígy `python3 tv_server.py` indítja, és a TV-n a könyvjelzőt kell az új címre állítani.
