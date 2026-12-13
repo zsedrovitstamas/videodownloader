@@ -16,7 +16,7 @@ import sys
 import threading
 import webbrowser
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import urlparse
 
 import web_app
 from media_downloader import BROWSERS, MODES, MediaDownloader, default_output_dir, parse_links

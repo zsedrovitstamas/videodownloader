@@ -12,6 +12,7 @@ Mit töltsön le:
     video  – videó a legjobb minőségben (mp4)
     audio  – csak a hang, mp3-ban (zenei felvételekhez)
     both   – a videó és mellé egy mp3 is
+    images – csak a posztok képei, videó nélkül
 
 A képeket a gallery-dl, a videókat a yt-dlp tölti le. A már letöltötteket újrafuttatáskor kihagyja.
 
@@ -28,19 +29,19 @@ import re
 import subprocess
 import sys
 import threading
-import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 from urllib.parse import parse_qs, urlparse
 
 import yt_dlp
+from yt_dlp.postprocessor.metadataparser import MetadataParserPP
 from yt_dlp.utils import DownloadCancelled
 
 from shorts_downloader import BROWSERS, FORMAT, SORT_COMPAT, find_ffmpeg, find_js_runtimes, fmt_size
 
-MODES = ("video", "audio", "both")
-MODE_NAMES = {"video": "videó", "audio": "csak hang (mp3)", "both": "videó + mp3"}
+MODES = ("video", "audio", "both", "images")
+MODE_NAMES = {"video": "videó", "audio": "csak hang (mp3)", "both": "videó + mp3", "images": "csak képek"}
 
 YT_ARCHIVE = "letoltott_videok.txt"
 IMG_ARCHIVE = "letoltott_kepek.sqlite3"
@@ -53,6 +54,10 @@ _SAFE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 # yt-dlp: a posztban nincs videó (ez képes posztnál normális, nem hiba)
 _NO_VIDEO = re.compile(r"no video formats found|cannot parse data|unsupported url|"
                        r"there.s no video in this post|no video|unable to extract", re.I)
+# gallery-dl: a poszt set-oldalán nincs fotó (csak videós poszt) -> üres fbid-del kér, és 404-et kap
+_NO_PHOTO = re.compile(r"photo/\?fbid=&|fbid=&set=", re.I)
+# Facebook Reels címe: "1.4K views · 28 reactions | Valódi cím"
+_FB_TITLE_NOISE = r"^(?:[\d.,]+[KMB]? (?:views|megtekintés)(?: · [\d.,]+[KMB]? (?:reactions|reakció))? \| )"
 _LOGIN = re.compile(r"log ?in|logged[- ]in|cookies|authenticat|private|not available to you|"
                     r"content isn.t available|checkpoint", re.I)
 
@@ -277,6 +282,8 @@ class MediaDownloader:
     # -- egy link --------------------------------------------------------------
     def _one(self, link: Link, s: Summary) -> int | None:
         """A letöltött (vagy már meglévő) fájlok száma; None, ha hiba történt."""
+        if self.mode == "images":
+            return self._gallery(link, s)
         if link.kind == "fb_post":
             imgs = self._gallery(link, s) if self.images else 0
             vids = self._ytdlp(link, s, quiet_no_video=True)
@@ -309,7 +316,13 @@ class MediaDownloader:
             "logger": logger,
             "progress_hooks": [self._on_progress],
             "post_hooks": [done.append],
-            "postprocessors": [{"key": "FFmpegMetadata", "add_metadata": True}],
+            "postprocessors": [
+                {"key": "MetadataParser", "when": "pre_process",
+                 "actions": [(MetadataParserPP.replacer, "title", _FB_TITLE_NOISE, ""),
+                             (MetadataParserPP.replacer, "title", r"\s{2,}", " "),
+                             (MetadataParserPP.replacer, "title", r"^\s+|\s+$", "")]},
+                {"key": "FFmpegMetadata", "add_metadata": True},
+            ],
         }
         if self.mode == "audio":
             opts["format"] = "ba/b"
@@ -318,7 +331,7 @@ class MediaDownloader:
             opts["format_sort"] = SORT_COMPAT
             opts["merge_output_format"] = "mp4"
         if self.mode in ("audio", "both"):
-            opts["postprocessors"].insert(0, {"key": "FFmpegExtractAudio", "preferredcodec": "mp3",
+            opts["postprocessors"].insert(1, {"key": "FFmpegExtractAudio", "preferredcodec": "mp3",
                                               "preferredquality": "0"})
             opts["keepvideo"] = self.mode == "both"
         ffmpeg = find_ffmpeg()
@@ -439,10 +452,10 @@ class MediaDownloader:
             elif "][error]" in line or "][warning]" in line:
                 msg = line.split("] ", 1)[-1]
                 if "][error]" in line:
-                    errors.append(msg)
-                if self.verbose or "][error]" in line:
-                    self.log(f"  {'✖' if '][error]' in line else '⚠'} {msg}")
-            elif not line.startswith("["):
+                    errors.append(msg)  # a végén írjuk ki: a csak videós posztok 404-e nem hiba
+                elif self.verbose:
+                    self.log(f"  ⚠ {msg}")
+            elif not line.startswith("[") and Path(line).is_file():
                 path = Path(line)
                 new += 1
                 try:
@@ -454,6 +467,11 @@ class MediaDownloader:
             elif self.verbose:
                 self.log("  " + line)
         code = self._proc.wait()
+        if not new and not old and errors and all(_NO_PHOTO.search(e) for e in errors):
+            errors = []  # csak videós poszt: nincs benne fotó, ez nem hiba
+            code = 4
+        for e in errors:
+            self.log(f"  ✖ {e}")
         self._proc = None
         if self._cancel.is_set():
             raise _Cancelled
@@ -479,7 +497,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("links", nargs="*", help="linkek (Facebook poszt, watch, reel, YouTube…)")
     ap.add_argument("--file", help="szövegfájl a linkekkel (soronként egy)")
     ap.add_argument("-o", "--out", help=f"célmappa (alapból: {default_output_dir()})")
-    ap.add_argument("--mode", choices=MODES, default="video", help="video, audio (mp3) vagy both")
+    ap.add_argument("--mode", choices=MODES, default="video", help="video, audio (mp3), both (videó + mp3) vagy images (csak képek)")
     ap.add_argument("--no-images", action="store_true", help="a posztok képeit ne töltse le")
     ap.add_argument("--cookies-from-browser", choices=BROWSERS, metavar="BÖNGÉSZŐ", help="pl. firefox")
     ap.add_argument("--cookies", metavar="FÁJL", help="cookies.txt (Netscape formátum)")
