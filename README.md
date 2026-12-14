@@ -249,3 +249,11 @@ A várakozás alapértéke (30 perc) a böngészős oldal **Sebesség** blokkjá
   2. a forrás végén törli a hibás videó félbemaradt ideiglenes fájljait, és újra megpróbálja (ha sikerül, nem számít hibának).
 
   Ha gyakran előfordul: válassz célmappát a OneDrive-on és a víruskereső élő védelmén kívül (pl. `C:\Letoltesek`), vagy állítsd a **Párhuzamos darabok** értékét 1-re.
+
+## Dátum nélküli Facebook-videók javítása
+
+Ha a Facebook-reelek „0000-00-00 - Facebook [AZONOSÍTÓ].mp4” néven kerültek le (a media-downloader ág
+2026-12-13 előtti állapotából hiányoztak a Facebook-javítások), az `fb_datum_javitas.bat` (vagy
+`python fb_datum_javito.py MAPPA --browser firefox [--vegrehajt]`) újra lekérdezi őket letöltés nélkül,
+kitölti a dátumot és a címet, átnevezi a fájlokat, és frissíti a metaadatok.csv-t
+(a hiányzó videókhoz új sort ír).
