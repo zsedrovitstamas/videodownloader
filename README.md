@@ -257,3 +257,5 @@ Két esetet javít: „0000-00-00 - Facebook [AZONOSÍTÓ].mp4” (nincs dátum)
 mappáján fut (vagy: `python fb_datum_javito.py MAPPA [MAPPA2 ...] --browser firefox [--vegrehajt]`). Ha a
 metaadatok.csv-ben megvan a leírás, kérés nélkül adja a címet; különben letöltés nélkül újra lekérdezi a Facebookot.
 A meglévő dátumot nem írja felül. Átnevezi a fájlokat, és frissíti a metaadatok.csv-t (ha van a mappában).
+YouTube-videóknál, ahol a cím csak egy dátum (pl. „2022-08-31 - August 25, 2022 [ID].mp4”), a leírás első
+értelmes sora lesz a cím (a metaadatok.csv-ből, vagy ha ott nincs, a YouTube-ról letöltés nélkül lekérdezve).

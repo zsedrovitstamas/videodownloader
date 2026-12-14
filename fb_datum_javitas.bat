@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 >nul
-rem Hianyos nevu Facebook-videok (0000-00-00 datum vagy csak "Facebook" cim) atnevezese.
+rem Hianyos nevu Facebook-videok (0000-00-00 datum vagy csak "Facebook" cim) es csak datum cimu YouTube-videok atnevezese.
 rem Elobb csak kiirja a tervet (mappankent 5 fajl), utana kerdez.
 cd /d "%~dp0"
 set "MAPPA1=%USERPROFILE%\Videos\YouTube letöltések"

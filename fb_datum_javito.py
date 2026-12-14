@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Hiányos nevű Facebook-videók utólagos javítása.
 
-Két esetet javít: „0000-00-00 - Facebook [AZONOSÍTÓ].mp4” (nincs dátum) és „2023-05-05 - Facebook [AZONOSÍTÓ].mp4”
+Három esetet javít. YouTube: „2022-08-31 - August 25, 2022 [ID].mp4” (a cím csak dátum) -> a leírás első
+értelmes sora lesz a cím. Facebook: „0000-00-00 - Facebook [AZONOSÍTÓ].mp4” (nincs dátum) és „2023-05-05 - Facebook [AZONOSÍTÓ].mp4”
 (van dátum, de a cím csak „Facebook”). Ha a metaadatok.csv-ben megvan a videó leírása (és a dátum), helyben,
 kérés nélkül adja a címet (a leírás első sora, ahogy a letöltő is). Különben letöltés NÉLKÜL újra lekérdezi a
 Facebookot: a dátumot, ha az oldal nem adja, a CDN-link korából becsüli (±1 nap). A meglévő dátumot nem írja felül.
@@ -31,24 +32,51 @@ from shorts_downloader import (BROWSERS, DEFAULT_TEMPLATE, Downloader, FB_GENERI
                                _FbDatePP, default_output_dir)
 
 # „<dátum> - <cím> [<számjegyes azonosító>].<kiterjesztés>” – csak a Facebook számjegyes azonosítói
-BROKEN = re.compile(r"^(?P<date>\d{4}-\d{2}-\d{2}) - (?P<title>.*) \[(?P<id>\d{6,})\]\.(?P<ext>mp4|webm|mkv|m4a|mp3)$", re.I)
+BROKEN = re.compile(r"^(?P<date>\d{4}-\d{2}-\d{2}) - (?P<title>.*) \[(?P<id>\d{6,}|[A-Za-z0-9_-]{11})\]"
+                    r"\.(?P<ext>mp4|webm|mkv|m4a|mp3)$", re.I)
 GENERIC_TITLES = ("Facebook", "NA", "")
+# YouTube-videó, aminek a címe csak egy dátum (pl. „August 25, 2022”, „2022.08.25”, „25/08/2022”)
+_MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
+DATE_TITLE = re.compile(rf"^\s*(?:{_MONTH}\s+\d{{1,2}}(?:st|nd|rd|th)?,?\s+\d{{4}}|\d{{1,2}}\s+{_MONTH},?\s+\d{{4}}"
+                        r"|\d{4}[-./]\s?\d{1,2}[-./]\s?\d{1,2}\.?|\d{1,2}[-./]\d{1,2}[-./]\d{2,4})\s*$", re.I)
+
+
+def is_youtube_id(vid: str) -> bool:
+    return not vid.isdigit()
+
+
+def needs_fix(m: re.Match) -> bool:
+    if is_youtube_id(m["id"]):
+        return bool(DATE_TITLE.match(m["title"]))
+    return m["date"] == "0000-00-00" or m["title"].strip() in GENERIC_TITLES
+
+
+def yt_title_from_description(desc: str) -> str:
+    """YouTube: a leírás első értelmes sora (link és csak-hashtag sor nélkül), legfeljebb 90 karakter."""
+    for line in (desc or "").splitlines():
+        line = re.sub(TRAILING_HASHTAGS, "", line).strip()
+        if not line or "http" in line.lower() or line.startswith("#") or DATE_TITLE.match(line):
+            continue
+        return line[:90]
+    return ""
 # a fájlnév-sablon csatornamappa és almappa nélküli része (ugyanaz, mint letöltéskor)
 NAME_TEMPLATE = DEFAULT_TEMPLATE.split("{kind}/", 1)[1]
 META_FILE = "metaadatok.csv"
 
 
 def find_broken(root: Path) -> list[Path]:
-    """Dátum nélküli (0000-00-00) vagy csak „Facebook” címet kapott Facebook-fájlok."""
+    """Dátum nélküli / csak „Facebook” címet kapott Facebook-fájlok és csak dátum címet kapott YouTube-fájlok."""
     out = []
     for p in root.rglob("* - *"):
         m = BROKEN.match(p.name)
-        if m and p.is_file() and (m["date"] == "0000-00-00" or m["title"].strip() in GENERIC_TITLES):
+        if m and p.is_file() and needs_fix(m):
             out.append(p)
     return sorted(out)
 
 
 def video_url(path: Path, vid: str) -> str:
+    if is_youtube_id(vid):
+        return f"https://www.youtube.com/watch?v={vid}"
     if path.parent.name.lower() == "reels":
         return f"https://www.facebook.com/reel/{vid}"
     return f"https://www.facebook.com/watch/?v={vid}"
@@ -63,6 +91,7 @@ def build_ydl(args) -> yt_dlp.YoutubeDL:
         "windowsfilenames": True,
         "outtmpl": NAME_TEMPLATE,
         "sleep_interval_requests": 1,
+        "ignore_no_formats_error": True,  # csak az adatok kellenek, a formátum mindegy
         "postprocessors": [{
             "key": "MetadataParser",
             "when": "pre_process",
@@ -182,7 +211,8 @@ def fix_folder(root: Path, ydl: yt_dlp.YoutubeDL, args) -> int:
     files = find_broken(root)
     if args.max:
         files = files[: args.max]
-    print(f"\n{len(files)} javítandó Facebook-fájl (0000-00-00 vagy „Facebook” cím) a(z) {root} mappában.")
+    print(f"\n{len(files)} javítandó fájl (Facebook: 0000-00-00 vagy „Facebook” cím; YouTube: csak dátum a cím) "
+          f"a(z) {root} mappában.")
     known = load_csv_info(root)
     fixes: dict[str, list] = {}
     ok = no_date = no_title = failed = from_csv = 0
@@ -194,7 +224,26 @@ def fix_folder(root: Path, ydl: yt_dlp.YoutubeDL, args) -> int:
         csv_date = row.get("feltoltve", "") if re.fullmatch(r"\d{8}", row.get("feltoltve", "")) else ""
         file_date = old_date.replace("-", "") if old_date != "0000-00-00" else ""
         info = None
-        if csv_title and (file_date or csv_date):
+        if is_youtube_id(vid):
+            # YouTube: a cím csak egy dátum; a leírás első sora lesz a cím, a dátum marad
+            title = yt_title_from_description(row.get("leiras", ""))
+            if title:
+                from_csv += 1
+            elif not args.csak_csv:
+                try:
+                    got = ydl.extract_info(video_url(path, vid), download=False, process=False)
+                    title = yt_title_from_description(got.get("description") or "")
+                except Exception as exc:
+                    failed += 1
+                    print(f"[{n}/{len(files)}] ✖ {path.name}: {str(exc).splitlines()[0][:200]}")
+                    continue
+                finally:
+                    time.sleep(random.uniform(2, 5))
+            if not title:
+                print(f"[{n}/{len(files)}] – {path.name}: a leírásban sincs használható szöveg (marad)")
+                continue
+            info = {"id": vid, "title": title, "upload_date": file_date}
+        elif csv_title and (file_date or csv_date):
             # minden megvan helyben: nincs Facebook-kérés
             info = {"id": vid, "title": csv_title, "upload_date": file_date or csv_date}
             from_csv += 1
@@ -230,7 +279,9 @@ def fix_folder(root: Path, ydl: yt_dlp.YoutubeDL, args) -> int:
         if BROKEN.match(target.name) and BROKEN.match(target.name)["title"].strip() in GENERIC_TITLES:
             no_title += 1
         print(f"[{n}/{len(files)}] {path.parent.name}\\{path.name}\n      -> {target.name}")
-        if "formats" in info or vid not in known:
+        if is_youtube_id(vid):
+            pass  # a metaadatok.csv-ben a YouTube eredeti címe marad
+        elif "formats" in info or vid not in known:
             fixes[vid] = meta_row(info)
         elif not row.get("feltoltve") or row.get("cim") in ("", "Facebook", "NA"):
             fixes[vid] = meta_row(dict(info, description=row.get("leiras", "")))
