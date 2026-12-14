@@ -338,11 +338,10 @@ class MediaDownloader:
         if link.kind == "youtube":
             folder = folder / "%(uploader,channel|ismeretlen).80B"
         prefix = f"{link.post_id}_" if link.post_id else ""
-        tmpl = f"%(upload_date>%Y-%m-%d|)s_{prefix}%(title).90B [%(id)s].%(ext)s"
+        tmpl = f"%(upload_date>%Y-%m-%d|)s_{prefix}%(title).70B [%(id)s].%(ext)s"
         opts: dict = {
             "outtmpl": str(folder / tmpl),
             "windowsfilenames": True,
-            "trim_file_name": 200,
             "noplaylist": True,  # watch?v=…&list=… csak a videó; a /playlist link a teljes lista
             "ignoreerrors": "only_download",
             "retries": 10,
