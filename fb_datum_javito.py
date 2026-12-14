@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""Dátum nélkül letöltött Facebook-videók utólagos javítása.
+
+A „0000-00-00 - Facebook [AZONOSÍTÓ].mp4” nevű fájlokhoz újra lekérdezi a Facebookot (videót NEM tölt le),
+és ugyanazzal a logikával, amit a letöltő is használ, kitölti a dátumot (ha az oldal nem adja: a CDN-link
+korából becsüli, ±1 nap) és a címet (ha a Facebook csak „Facebook”-ot ad: a leírás első sora). Utána
+átnevezi a fájlt és a mellette lévő azonos nevű kísérőfájlokat, és frissíti a metaadatok.csv megfelelő sorát.
+
+Alapból csak kiírja, mit csinálna. Az átnevezéshez add meg a --vegrehajt kapcsolót.
+
+  python fb_datum_javito.py "C:\\Users\\...\\YouTube letöltések" --browser firefox
+  python fb_datum_javito.py "C:\\Users\\...\\YouTube letöltések" --browser firefox --vegrehajt
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import random
+import re
+import sys
+import time
+from pathlib import Path
+
+import yt_dlp
+from yt_dlp.postprocessor.metadataparser import MetadataParserPP
+
+from shorts_downloader import (BROWSERS, DEFAULT_TEMPLATE, FB_GENERIC_TITLE, FB_TITLE_STATS, TRAILING_HASHTAGS,
+                               _FbDatePP, default_output_dir)
+
+# „0000-00-00 - <cím> [<számjegyes azonosító>].<kiterjesztés>” – csak a Facebook számjegyes azonosítói
+UNDATED = re.compile(r"^0000-00-00 - .* \[(?P<id>\d{6,})\]\.(?P<ext>mp4|webm|mkv|m4a|mp3)$", re.I)
+# a fájlnév-sablon csatornamappa és almappa nélküli része (ugyanaz, mint letöltéskor)
+NAME_TEMPLATE = DEFAULT_TEMPLATE.split("{kind}/", 1)[1]
+META_FILE = "metaadatok.csv"
+
+
+def find_undated(root: Path) -> list[Path]:
+    return sorted(p for p in root.rglob("0000-00-00 - *") if p.is_file() and UNDATED.match(p.name))
+
+
+def video_url(path: Path, vid: str) -> str:
+    if path.parent.name.lower() == "reels":
+        return f"https://www.facebook.com/reel/{vid}"
+    return f"https://www.facebook.com/watch/?v={vid}"
+
+
+def build_ydl(args) -> yt_dlp.YoutubeDL:
+    opts = {
+        "skip_download": True,
+        "quiet": True,
+        "no_warnings": True,
+        "noprogress": True,
+        "windowsfilenames": True,
+        "outtmpl": NAME_TEMPLATE,
+        "sleep_interval_requests": 1,
+        "postprocessors": [{
+            "key": "MetadataParser",
+            "when": "pre_process",
+            "actions": [(MetadataParserPP.interpretter, "%(title)s\n%(description)s", FB_GENERIC_TITLE),
+                        (MetadataParserPP.replacer, "title", FB_TITLE_STATS, r"\1"),
+                        (MetadataParserPP.replacer, "title", TRAILING_HASHTAGS, "")],
+        }],
+    }
+    if args.cookies:
+        opts["cookiefile"] = args.cookies
+    elif args.browser:
+        opts["cookiesfrombrowser"] = (args.browser,)
+    ydl = yt_dlp.YoutubeDL(opts)
+    ydl.add_post_processor(_FbDatePP(), when="pre_process")
+    return ydl
+
+
+def new_name(ydl: yt_dlp.YoutubeDL, info: dict, ext: str) -> str:
+    info = dict(info, ext=ext)
+    return Path(ydl.prepare_filename(info)).name
+
+
+def siblings(path: Path) -> list[Path]:
+    """A videó mellett lévő, azonos nevű kísérőfájlok (pl. .info.json, .jpg, .webp)."""
+    stem = path.name[: -len(path.suffix)]
+    return [p for p in path.parent.iterdir() if p != path and p.is_file() and p.name.startswith(stem + ".")]
+
+
+def update_csv(root: Path, fixes: dict[str, tuple[str, str]]) -> int:
+    """A metaadatok.csv soraiban kitölti a feltöltési dátumot és a címet (azonosító szerint)."""
+    path = root / META_FILE
+    if not fixes or not path.exists():
+        return 0
+    with open(path, encoding="utf-8-sig", newline="") as fh:
+        rows = list(csv.reader(fh))
+    if not rows:
+        return 0
+    head = rows[0]
+    try:
+        i_id, i_date, i_title = head.index("azonosito"), head.index("feltoltve"), head.index("cim")
+    except ValueError:
+        return 0
+    changed = 0
+    for row in rows[1:]:
+        if len(row) > max(i_id, i_date, i_title) and row[i_id] in fixes:
+            date, title = fixes[row[i_id]]
+            if not row[i_date]:
+                row[i_date] = date
+            if row[i_title] in ("", "Facebook", "NA"):
+                row[i_title] = title
+            changed += 1
+    if changed:
+        backup = path.with_name(path.stem + "_mentes.csv")
+        if not backup.exists():
+            backup.write_bytes(path.read_bytes())
+        with open(path, "w", encoding="utf-8-sig", newline="") as fh:
+            csv.writer(fh).writerows(rows)
+    return changed
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="Dátum nélküli (0000-00-00) Facebook-videók átnevezése.")
+    ap.add_argument("folder", nargs="?", default=str(default_output_dir()), help="a letöltések mappája")
+    ap.add_argument("--browser", choices=BROWSERS, help="a Facebookra belépett böngésző sütijei (ajánlott: firefox)")
+    ap.add_argument("--cookies", help="cookies.txt fájl a böngésző helyett")
+    ap.add_argument("--vegrehajt", action="store_true", help="tényleg nevezze át (nélküle csak kiírja a tervet)")
+    ap.add_argument("--max", type=int, default=0, help="legfeljebb ennyi fájlt dolgozzon fel (0 = mindet)")
+    args = ap.parse_args(argv)
+
+    root = Path(args.folder)
+    files = find_undated(root)
+    if args.max:
+        files = files[: args.max]
+    print(f"{len(files)} dátum nélküli Facebook-fájl a(z) {root} mappában.")
+    if not args.vegrehajt:
+        print("Próbafutás: csak kiírom a tervet. Az átnevezéshez futtasd újra a --vegrehajt kapcsolóval.")
+
+    ydl = build_ydl(args)
+    fixes: dict[str, tuple[str, str]] = {}
+    ok = no_date = failed = 0
+    for n, path in enumerate(files, 1):
+        m = UNDATED.match(path.name)
+        vid, ext = m["id"], m["ext"]
+        url = video_url(path, vid)
+        try:
+            info = ydl.extract_info(url, download=False)
+        except Exception as exc:  # egy hibás videó ne állítsa meg a többit
+            failed += 1
+            print(f"[{n}/{len(files)}] ✖ {path.name}: {str(exc).splitlines()[0][:200]}")
+            continue
+        info["id"] = vid  # a fájlban lévő azonosító marad (a megosztott linkek néha másikat adnak)
+        target = path.with_name(new_name(ydl, info, ext))
+        if target.name.startswith("0000-00-00"):
+            no_date += 1
+        if target == path:
+            print(f"[{n}/{len(files)}] = {path.name} (nincs mit javítani)")
+            continue
+        if target.exists():
+            failed += 1
+            print(f"[{n}/{len(files)}] ✖ {path.name}: már létezik {target.name}")
+            continue
+        print(f"[{n}/{len(files)}] {path.parent.parent.name}\\{path.parent.name}\\{path.name}\n      -> {target.name}")
+        date = info.get("upload_date") or ""
+        fixes[vid] = (date, info.get("title") or "")
+        if args.vegrehajt:
+            old_stem, new_stem = path.name[: -len(path.suffix)], target.name[: -len(target.suffix)]
+            for side in siblings(path):
+                side.rename(side.with_name(new_stem + side.name[len(old_stem):]))
+            path.rename(target)
+        ok += 1
+        time.sleep(random.uniform(2, 5))  # kímélet: a Facebook gyorsan letilt
+
+    print(f"\nKész: {ok} {'átnevezve' if args.vegrehajt else 'átnevezhető'}, ebből {no_date} továbbra is dátum "
+          f"nélkül (a Facebook semmit sem adott), {failed} hiba.")
+    if args.vegrehajt:
+        rows = update_csv(root, fixes)
+        if rows:
+            print(f"metaadatok.csv: {rows} sor frissítve (az eredeti mentése: metaadatok_mentes.csv).")
+    return 0 if not failed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
