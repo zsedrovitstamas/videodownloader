@@ -250,10 +250,10 @@ A várakozás alapértéke (30 perc) a böngészős oldal **Sebesség** blokkjá
 
   Ha gyakran előfordul: válassz célmappát a OneDrive-on és a víruskereső élő védelmén kívül (pl. `C:\Letoltesek`), vagy állítsd a **Párhuzamos darabok** értékét 1-re.
 
-## Dátum nélküli Facebook-videók javítása
+## Hiányos nevű Facebook-videók javítása
 
-Ha a Facebook-reelek „0000-00-00 - Facebook [AZONOSÍTÓ].mp4” néven kerültek le (a media-downloader ág
-2026-12-13 előtti állapotából hiányoztak a Facebook-javítások), az `fb_datum_javitas.bat` (vagy
-`python fb_datum_javito.py MAPPA --browser firefox [--vegrehajt]`) újra lekérdezi őket letöltés nélkül,
-kitölti a dátumot és a címet, átnevezi a fájlokat, és frissíti a metaadatok.csv-t
-(a hiányzó videókhoz új sort ír).
+Két esetet javít: „0000-00-00 - Facebook [AZONOSÍTÓ].mp4” (nincs dátum) és „2023-05-05 - Facebook [AZONOSÍTÓ].mp4”
+(csak „Facebook” a cím). Az `fb_datum_javitas.bat` a letöltési mappán és a NAS `\\DS218\video\torna\Pilates`
+mappáján fut (vagy: `python fb_datum_javito.py MAPPA [MAPPA2 ...] --browser firefox [--vegrehajt]`). Ha a
+metaadatok.csv-ben megvan a leírás, kérés nélkül adja a címet; különben letöltés nélkül újra lekérdezi a Facebookot.
+A meglévő dátumot nem írja felül. Átnevezi a fájlokat, és frissíti a metaadatok.csv-t (ha van a mappában).
