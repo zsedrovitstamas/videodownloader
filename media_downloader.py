@@ -29,6 +29,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -138,6 +139,7 @@ class Summary:
     failed: list[str] = field(default_factory=list)
     empty: list[str] = field(default_factory=list)  # nem találtunk benne letölthetőt
     cancelled: bool = False
+    ok_links: int = 0
 
 
 class _Cancelled(Exception):
@@ -188,13 +190,24 @@ class MediaDownloader:
         self.cookies_file = cookies_file
         self.use_archive = use_archive
         self.verbose = verbose
-        self.log = log
+        self._user_log = log
+        self._log_fh = None
         self.progress = progress or (lambda p, t: None)
         self._cancel = threading.Event()
         self._proc: subprocess.Popen | None = None
         self._yt_skipped = 0
         self._i = 0
         self._n = 1
+
+    def log(self, msg: str) -> None:
+        """A felületre és a célmappa naplófájljába is (így a hibák a futás után is visszanézhetők)."""
+        self._user_log(msg)
+        if self._log_fh:
+            try:
+                self._log_fh.write(msg + "\n")
+                self._log_fh.flush()
+            except OSError:
+                self._log_fh = None
 
     def cancel(self) -> None:
         self._cancel.set()
@@ -207,10 +220,25 @@ class MediaDownloader:
 
     # -- fő ciklus -------------------------------------------------------------
     def run(self, urls: list[str]) -> Summary:
-        s = Summary()
         links = [classify(u) for u in urls]
         self._n = max(1, len(links))
         self.out_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            log_dir = self.out_dir / "naplok"
+            log_dir.mkdir(exist_ok=True)
+            self._log_fh = open(log_dir / time.strftime("media_%Y-%m-%d_%H%M%S.txt"), "w", encoding="utf-8")
+        except OSError:
+            self._log_fh = None
+        try:
+            return self._run(links)
+        finally:
+            if self._log_fh:
+                self._log_fh.close()
+                self._log_fh = None
+
+    def _run(self, links: list[Link]) -> Summary:
+        s = Summary()
+        self.log(time.strftime("Indítás: %Y-%m-%d %H:%M:%S"))
         self.log(f"Célmappa: {self.out_dir}")
         self.log(f"{len(links)} link · mód: {MODE_NAMES[self.mode]} · képek: {'igen' if self.images else 'nem'}")
         if self.cookies_file:
@@ -225,6 +253,8 @@ class MediaDownloader:
                 s.cancelled = True
                 break
             self._i = i
+            # menet közben a még hátralévők is benne vannak: ha az ablak bezárul, innen folytatható
+            self._write_failed(s, [x.url for x in links[i:]])
             self.progress(100 * i / self._n, f"{i + 1}/{len(links)}: {link.url}")
             self.log(f"\n▶ [{i + 1}/{len(links)}] {link.url}")
             try:
@@ -239,10 +269,14 @@ class MediaDownloader:
                 s.failed.append(link.url)
             elif got == 0:
                 s.empty.append(link.url)
+            else:
+                s.ok_links += 1
             if i + 1 < len(links) and link.kind.startswith("fb") and not self._cancel.is_set():
                 self._cancel.wait(random.uniform(2, 5))  # kíméletes tempó a Facebooknál
 
-        self._write_failed(s)
+        self._write_failed(s, [x.url for x in links[len(s.failed) + len(s.empty) + s.ok_links:]]
+                           if s.cancelled else [])
+        self.log(time.strftime("Vége: %Y-%m-%d %H:%M:%S"))
         self.progress(100.0, "Kész." if not s.cancelled else "Megszakítva.")
         self.log("\n" + self.describe(s))
         return s
@@ -266,15 +300,18 @@ class MediaDownloader:
             text += (f"\n✖ {len(s.failed)} link nem sikerült; a listájuk: {self.out_dir / FAILED_FILE} "
                      "(újra beillesztheted őket).")
         if s.cancelled:
-            text += "\n■ Megszakítva."
+            text += (f"\n■ Megszakítva. A még le nem töltött linkek: {self.out_dir / FAILED_FILE} "
+                     "(ezt beillesztve folytathatod).")
         return text
 
-    def _write_failed(self, s: Summary) -> None:
+    def _write_failed(self, s: Summary, pending: list[str]) -> None:
+        """A sikertelen (és menet közben/megszakításkor a még fel nem dolgozott) linkek listája."""
         path = self.out_dir / FAILED_FILE
+        urls = list(dict.fromkeys(s.failed + pending))
         try:
-            if s.failed:
-                path.write_text("\n".join(s.failed) + "\n", encoding="utf-8")
-            elif path.exists() and not s.cancelled:
+            if urls:
+                path.write_text("\n".join(urls) + "\n", encoding="utf-8")
+            elif path.exists():
                 path.unlink()
         except OSError:
             pass
