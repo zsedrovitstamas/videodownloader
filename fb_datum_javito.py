@@ -4,7 +4,7 @@
 A „0000-00-00 - Facebook [AZONOSÍTÓ].mp4” nevű fájlokhoz újra lekérdezi a Facebookot (videót NEM tölt le),
 és ugyanazzal a logikával, amit a letöltő is használ, kitölti a dátumot (ha az oldal nem adja: a CDN-link
 korából becsüli, ±1 nap) és a címet (ha a Facebook csak „Facebook”-ot ad: a leírás első sora). Utána
-átnevezi a fájlt és a mellette lévő azonos nevű kísérőfájlokat, és frissíti a metaadatok.csv megfelelő sorát.
+átnevezi a fájlt és a mellette lévő azonos nevű kísérőfájlokat, és frissíti a metaadatok.csv-t (a hiányzó videókhoz új sort ír: leírás, hossz, nézettség stb.).
 
 Alapból csak kiírja, mit csinálna. Az átnevezéshez add meg a --vegrehajt kapcsolót.
 
@@ -25,7 +25,7 @@ from pathlib import Path
 import yt_dlp
 from yt_dlp.postprocessor.metadataparser import MetadataParserPP
 
-from shorts_downloader import (BROWSERS, DEFAULT_TEMPLATE, FB_GENERIC_TITLE, FB_TITLE_STATS, TRAILING_HASHTAGS,
+from shorts_downloader import (BROWSERS, DEFAULT_TEMPLATE, Downloader, FB_GENERIC_TITLE, FB_TITLE_STATS, TRAILING_HASHTAGS,
                                _FbDatePP, default_output_dir)
 
 # „0000-00-00 - <cím> [<számjegyes azonosító>].<kiterjesztés>” – csak a Facebook számjegyes azonosítói
@@ -82,36 +82,53 @@ def siblings(path: Path) -> list[Path]:
     return [p for p in path.parent.iterdir() if p != path and p.is_file() and p.name.startswith(stem + ".")]
 
 
-def update_csv(root: Path, fixes: dict[str, tuple[str, str]]) -> int:
-    """A metaadatok.csv soraiban kitölti a feltöltési dátumot és a címet (azonosító szerint)."""
+def meta_row(info: dict) -> list:
+    """Ugyanazok az oszlopok, amiket a letöltő ír a metaadatok.csv-be."""
+    return [
+        info.get("id") or "", info.get("webpage_url") or "", info.get("channel") or info.get("uploader") or "",
+        info.get("upload_date") or "", info.get("duration") or "", info.get("view_count") or "",
+        info.get("like_count") or "", info.get("title") or "", info.get("description") or "",
+        ", ".join(info.get("tags") or []), ", ".join(info.get("categories") or []), "letöltésre kerül",
+    ]
+
+
+def update_csv(root: Path, fixes: dict[str, list]) -> tuple[int, int]:
+    """A metaadatok.csv meglévő soraiban kitölti a dátumot és a címet; a hiányzó videókhoz új sort ír."""
     path = root / META_FILE
-    if not fixes or not path.exists():
-        return 0
-    with open(path, encoding="utf-8-sig", newline="") as fh:
-        rows = list(csv.reader(fh))
+    if not fixes:
+        return 0, 0
+    rows: list[list] = []
+    if path.exists():
+        with open(path, encoding="utf-8-sig", newline="") as fh:
+            rows = list(csv.reader(fh))
     if not rows:
-        return 0
+        rows = [list(Downloader.META_COLUMNS)]
     head = rows[0]
     try:
         i_id, i_date, i_title = head.index("azonosito"), head.index("feltoltve"), head.index("cim")
     except ValueError:
-        return 0
+        return 0, 0
     changed = 0
+    seen = set()
     for row in rows[1:]:
         if len(row) > max(i_id, i_date, i_title) and row[i_id] in fixes:
-            date, title = fixes[row[i_id]]
+            seen.add(row[i_id])
+            new = fixes[row[i_id]]
+            date, title = new[3], new[7]
             if not row[i_date]:
                 row[i_date] = date
             if row[i_title] in ("", "Facebook", "NA"):
                 row[i_title] = title
             changed += 1
-    if changed:
+    added = [fixes[v] for v in fixes if v not in seen]
+    rows += added
+    if changed or added:
         backup = path.with_name(path.stem + "_mentes.csv")
-        if not backup.exists():
+        if path.exists() and not backup.exists():
             backup.write_bytes(path.read_bytes())
         with open(path, "w", encoding="utf-8-sig", newline="") as fh:
             csv.writer(fh).writerows(rows)
-    return changed
+    return changed, len(added)
 
 
 def main(argv=None) -> int:
@@ -132,7 +149,7 @@ def main(argv=None) -> int:
         print("Próbafutás: csak kiírom a tervet. Az átnevezéshez futtasd újra a --vegrehajt kapcsolóval.")
 
     ydl = build_ydl(args)
-    fixes: dict[str, tuple[str, str]] = {}
+    fixes: dict[str, list] = {}
     ok = no_date = failed = 0
     for n, path in enumerate(files, 1):
         m = UNDATED.match(path.name)
@@ -156,8 +173,7 @@ def main(argv=None) -> int:
             print(f"[{n}/{len(files)}] ✖ {path.name}: már létezik {target.name}")
             continue
         print(f"[{n}/{len(files)}] {path.parent.parent.name}\\{path.parent.name}\\{path.name}\n      -> {target.name}")
-        date = info.get("upload_date") or ""
-        fixes[vid] = (date, info.get("title") or "")
+        fixes[vid] = meta_row(info)
         if args.vegrehajt:
             old_stem, new_stem = path.name[: -len(path.suffix)], target.name[: -len(target.suffix)]
             for side in siblings(path):
@@ -169,9 +185,9 @@ def main(argv=None) -> int:
     print(f"\nKész: {ok} {'átnevezve' if args.vegrehajt else 'átnevezhető'}, ebből {no_date} továbbra is dátum "
           f"nélkül (a Facebook semmit sem adott), {failed} hiba.")
     if args.vegrehajt:
-        rows = update_csv(root, fixes)
-        if rows:
-            print(f"metaadatok.csv: {rows} sor frissítve (az eredeti mentése: metaadatok_mentes.csv).")
+        changed, added = update_csv(root, fixes)
+        if changed or added:
+            print(f"metaadatok.csv: {changed} sor frissítve, {added} új sor (az eredeti mentése: metaadatok_mentes.csv).")
     return 0 if not failed else 1
 
 

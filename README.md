@@ -269,4 +269,5 @@ A várakozás alapértéke (30 perc) a böngészős oldal **Sebesség** blokkjá
 Ha a Facebook-reelek „0000-00-00 - Facebook [AZONOSÍTÓ].mp4” néven kerültek le (a media-downloader ág
 2026-12-13 előtti állapotából hiányoztak a Facebook-javítások), az `fb_datum_javitas.bat` (vagy
 `python fb_datum_javito.py MAPPA --browser firefox [--vegrehajt]`) újra lekérdezi őket letöltés nélkül,
-kitölti a dátumot és a címet, átnevezi a fájlokat, és frissíti a metaadatok.csv-t.
+kitölti a dátumot és a címet, átnevezi a fájlokat, és frissíti a metaadatok.csv-t
+(a hiányzó videókhoz új sort ír).
