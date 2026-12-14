@@ -39,7 +39,8 @@ import yt_dlp
 from yt_dlp.postprocessor.metadataparser import MetadataParserPP
 from yt_dlp.utils import DownloadCancelled
 
-from shorts_downloader import BROWSERS, FORMAT, SORT_COMPAT, find_ffmpeg, find_js_runtimes, fmt_size
+from shorts_downloader import (BROWSERS, FB_GENERIC_TITLE, FB_TITLE_STATS, FORMAT, SORT_COMPAT, _FbDatePP,
+                               find_ffmpeg, find_js_runtimes, fmt_size)
 
 MODES = ("video", "audio", "both", "images")
 MODE_NAMES = {"video": "videó", "audio": "csak hang (mp3)", "both": "videó + mp3", "images": "csak képek"}
@@ -57,8 +58,7 @@ _NO_VIDEO = re.compile(r"no video formats found|cannot parse data|unsupported ur
                        r"there.s no video in this post|no video|unable to extract", re.I)
 # gallery-dl: a poszt set-oldalán nincs fotó (csak videós poszt) -> üres fbid-del kér, és 404-et kap
 _NO_PHOTO = re.compile(r"photo/\?fbid=&|fbid=&set=", re.I)
-# Facebook Reels címe: "1.4K views · 28 reactions | Valódi cím"
-_FB_TITLE_NOISE = r"^(?:[\d.,]+[KMB]? (?:views|megtekintés)(?: · [\d.,]+[KMB]? (?:reactions|reakció))? \| )"
+_HAVE_ID = re.compile(r"\[([^\[\]]+)\]\.(mp4|mkv|webm|mov|m4a|mp3|opus)$", re.I)
 _LOGIN = re.compile(r"log ?in|logged[- ]in|cookies|authenticat|private|not available to you|"
                     r"content isn.t available|checkpoint", re.I)
 
@@ -196,6 +196,7 @@ class MediaDownloader:
         self._cancel = threading.Event()
         self._proc: subprocess.Popen | None = None
         self._yt_skipped = 0
+        self._ids_cache: dict[str, set[str]] = {}
         self._i = 0
         self._n = 1
 
@@ -320,9 +321,9 @@ class MediaDownloader:
     def _one(self, link: Link, s: Summary) -> int | None:
         """A letöltött (vagy már meglévő) fájlok száma; None, ha hiba történt."""
         if self.mode == "images":
-            return self._gallery(link, s)
+            return self._gallery_fb(link, s) if link.kind.startswith("fb") else self._gallery(link, s)
         if link.kind == "fb_post":
-            imgs = self._gallery(link, s) if self.images else 0
+            imgs = self._gallery_fb(link, s) if self.images else 0
             vids = self._ytdlp(link, s, quiet_no_video=True)
             if (imgs is None and not vids) or (vids is None and not imgs):
                 return None
@@ -333,7 +334,31 @@ class MediaDownloader:
         return got
 
     # -- videó / hang: yt-dlp ---------------------------------------------------
-    def _yt_options(self, link: Link, logger: _YtLogger, done: list[str]) -> dict:
+    def _have_ids(self, folder: Path) -> set[str]:
+        """A mappában (almappákkal) már meglévő médiafájlok [azonosítói] – archívum nélkül is felismeri őket.
+        Csak hang módban csak az mp3-akat számolja (a videó mellé még kellhet mp3)."""
+        key = f"{folder}|{self.mode == 'audio'}"
+        if key not in self._ids_cache:
+            ids = set()
+            for _root, _dirs, names in os.walk(folder):
+                for name in names:
+                    m = _HAVE_ID.search(name)
+                    if m and (self.mode != "audio" or m.group(2).lower() == "mp3"):
+                        ids.add(m.group(1))
+            self._ids_cache[key] = ids
+        return self._ids_cache[key]
+
+    def _yt_filter(self, link: Link):
+        def check(info, *, incomplete=False):
+            if incomplete or not info.get("id"):
+                return None
+            if str(info["id"]) in self._have_ids(self.out_dir / link.folder):
+                self._yt_skipped += 1
+                return "már megvan a mappában"
+            return None
+        return check
+
+    def _yt_options(self, link: Link, logger: _YtLogger, done: list[str], cookies: bool = True) -> dict:
         folder = self.out_dir / link.folder
         if link.kind == "youtube":
             folder = folder / "%(uploader,channel|ismeretlen).80B"
@@ -352,9 +377,12 @@ class MediaDownloader:
             "logger": logger,
             "progress_hooks": [self._on_progress],
             "post_hooks": [done.append],
+            "match_filter": self._yt_filter(link),
             "postprocessors": [
                 {"key": "MetadataParser", "when": "pre_process",
-                 "actions": [(MetadataParserPP.replacer, "title", _FB_TITLE_NOISE, ""),
+                 # a Facebook néha csak „Facebook” címet ad (a felirat a leírásban van), vagy statisztikával kezdi
+                 "actions": [(MetadataParserPP.interpretter, "%(title)s\n%(description)s", FB_GENERIC_TITLE),
+                             (MetadataParserPP.replacer, "title", FB_TITLE_STATS, r"\1"),
                              (MetadataParserPP.replacer, "title", r"\s{2,}", " "),
                              (MetadataParserPP.replacer, "title", r"^\s+|\s+$", "")]},
                 {"key": "FFmpegMetadata", "add_metadata": True},
@@ -380,9 +408,9 @@ class MediaDownloader:
             # mód szerint külön archívum: ami videóként megvan, az mp3-ként még letölthető
             name = YT_ARCHIVE if self.mode != "audio" else YT_ARCHIVE.replace(".txt", "_mp3.txt")
             opts["download_archive"] = str(self.out_dir / name)
-        if self.cookies_file:
+        if cookies and self.cookies_file:
             opts["cookiefile"] = self.cookies_file
-        elif self.cookies_browser:
+        elif cookies and self.cookies_browser:
             opts["cookiesfrombrowser"] = (self.cookies_browser,)
         return opts
 
@@ -395,12 +423,27 @@ class MediaDownloader:
             self.progress(100 * (self._i + part) / self._n,
                           f"{self._i + 1}/{self._n}: videó {int(part * 100)}% ({fmt_size(total)})")
 
+    def _has_cookies(self) -> bool:
+        return bool(self.cookies_file or self.cookies_browser)
+
     def _ytdlp(self, link: Link, s: Summary, quiet_no_video: bool = False) -> int | None:
+        # Facebook: előbb bejelentkezés nélkül. Bejelentkezve a Facebook más oldalt ad, és a yt-dlp abból
+        # néha egy egészen másik videót tölt le (a hírfolyamból); a sütiket csak akkor használjuk, ha nélkülük nem megy.
+        if link.kind.startswith("fb") and self._has_cookies():
+            got = self._ytdlp_once(link, s, quiet_no_video, cookies=False, final=False)
+            if got is not None:
+                return got
+            self.log("  ↻ Újra próbálom bejelentkezve (a böngésző sütijeivel). Ellenőrizd, hogy a jó videó jött-e le!")
+        return self._ytdlp_once(link, s, quiet_no_video, cookies=True)
+
+    def _ytdlp_once(self, link: Link, s: Summary, quiet_no_video: bool, cookies: bool,
+                    final: bool = True) -> int | None:
         logger = _YtLogger(self)
         done: list[str] = []
         self._yt_skipped = 0
         try:
-            with yt_dlp.YoutubeDL(self._yt_options(link, logger, done)) as ydl:
+            with yt_dlp.YoutubeDL(self._yt_options(link, logger, done, cookies)) as ydl:
+                ydl.add_post_processor(_FbDatePP(), when="pre_process")
                 ydl.download([link.url])
         except DownloadCancelled:
             raise _Cancelled from None
@@ -427,6 +470,10 @@ class MediaDownloader:
             else:
                 s.videos += 1
             self.log(f"  ✔ {p.name}")
+        for p in files:
+            m = _HAVE_ID.search(p.name)
+            if m and (self.mode != "audio" or m.group(2).lower() == "mp3"):
+                self._have_ids(self.out_dir / link.folder).add(m.group(1))
         s.skipped += self._yt_skipped
         if self._yt_skipped:
             self.log(f"  • már letöltve korábban ({self._yt_skipped})")
@@ -440,14 +487,24 @@ class MediaDownloader:
         if quiet_no_video and _NO_VIDEO.search(err):
             self.log("  • videó nincs a posztban")
             return 0
-        self.log(f"  ✖ {err}")
-        if _LOGIN.search(err) and not (self.cookies_file or self.cookies_browser):
+        self.log(f"  {'✖' if final else '⚠'} {err}")
+        if final and _LOGIN.search(err) and not self._has_cookies():
             self.log("  ℹ Lehet, hogy bejelentkezés kell hozzá: válassz böngészőt (Firefox) "
                      "vagy adj meg cookies.txt fájlt a Bejelentkezés résznél.")
         return None
 
     # -- képek: gallery-dl ------------------------------------------------------
-    def _gallery(self, link: Link, s: Summary) -> int | None:
+    def _gallery_fb(self, link: Link, s: Summary) -> int | None:
+        """Facebook: előbb bejelentkezés nélkül (mint a videóknál), csak hiba esetén a sütikkel."""
+        if not self._has_cookies():
+            return self._gallery(link, s)
+        got = self._gallery(link, s, cookies=False)
+        if got is not None:
+            return got
+        self.log("  ↻ A képeket újra próbálom bejelentkezve.")
+        return self._gallery(link, s)
+
+    def _gallery(self, link: Link, s: Summary, cookies: bool = True) -> int | None:
         folder = self.out_dir / link.folder
         folder.mkdir(parents=True, exist_ok=True)
         prefix = f"{link.post_id}_" if link.post_id else ""
@@ -460,9 +517,9 @@ class MediaDownloader:
         ]
         if self.use_archive:
             cmd += ["--download-archive", str(self.out_dir / IMG_ARCHIVE)]
-        if self.cookies_file:
+        if cookies and self.cookies_file:
             cmd += ["--cookies", self.cookies_file]
-        elif self.cookies_browser:
+        elif cookies and self.cookies_browser:
             cmd += ["--cookies-from-browser", self.cookies_browser]
         if self.verbose:
             cmd.append("-v")
@@ -520,7 +577,7 @@ class MediaDownloader:
         if code in (0, 4) and not errors:  # 4: nem talált semmit – pl. csak videós poszt
             self.log("  • kép nincs a posztban")
             return 0
-        if any(_LOGIN.search(e) for e in errors) and not (self.cookies_file or self.cookies_browser):
+        if any(_LOGIN.search(e) for e in errors) and not self._has_cookies():
             self.log("  ℹ Lehet, hogy bejelentkezés kell hozzá (Bejelentkezés rész: Firefox vagy cookies.txt).")
         elif not errors:
             self.log(f"  ✖ A képek letöltése nem sikerült (gallery-dl kilépési kód: {code}).")
