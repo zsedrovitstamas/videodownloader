@@ -79,7 +79,7 @@ class Library:
             return self.data
 
     def _build(self) -> bytes:
-        out = {"sources": [], "items": {}, "built": time.strftime("%Y-%m-%d %H:%M")}
+        out = {"sources": [], "items": {}, "built": time.strftime("%Y-%m-%d %H:%M:%S")}
         for s in self.sources:
             entry = {"id": s["id"], "title": s.get("title") or s["id"], "rows": [], "home": []}
             try:

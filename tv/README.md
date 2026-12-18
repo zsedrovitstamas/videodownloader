@@ -54,3 +54,19 @@ A TV megjegyzi, hol tartasz (a szerveren, `tv_progress.json`): a félbehagyott v
 * A felület 1920 és 3840 (4K) széles nézetre is arányosan méreteződik.
 * A szerver csak a helyi hálózaton érdemes, jelszó nincs rajta.
 * A katalógus a `library.json` változásakor magától frissül; mappás forrás új videóihoz indítsd újra a szervert.
+
+## Telepíthető app az LG TV-re
+
+Az „Otthoni edzés” app a TV alkalmazásai között jelenik meg, ikonnal. Csak egy indító: a gépen futó `tv_server.py` felületét nyitja meg (`?app=1`-gyel), ezért **új videóhoz nem kell újratelepíteni**. Elég, ha a letöltő frissíti a tár `library.json`-ját. A szerver ezt észreveszi, az app pedig újranyitáskor (vagy amikor a háttérből visszahozod) betölti az új tartalmat.
+
+Egyszeri előkészítés:
+
+1. Regisztrálj ingyenes fiókot a https://webostv.developer.lge.com oldalon.
+2. A TV-n az LG Content Store-ból telepítsd a **Developer Mode** appot, jelentkezz be, kapcsold be a **Dev Mode Status**-t (a TV újraindul), majd a **Key Server**-t.
+3. A gépre telepítsd a Node.js-t (https://nodejs.org, LTS), aztán egy új parancssorban: `npm install -g @webos-tools/cli`
+
+Telepítés: dupla kattintás a `tv_app_telepit.bat`-ra. Első alkalommal kéri a TV IP-címét és a Developer Mode appban látható 6 karakteres kódot, aztán becsomagolja, telepíti és elindítja az appot. A beállításokat a `tv_config.json` `tv_app` részébe menti.
+
+* A Developer Mode munkamenete korlátozott ideig él: a Developer Mode appban időnként nyomd meg az **EXTEND** gombot. Ha lejár, a TV törli az appot. Ilyenkor kapcsold vissza a fejlesztői módot, és futtasd újra a `tv_app_telepit.bat`-ot.
+* Ha a szerver címe változik (NAS), futtasd újra: `tv_app_telepit.bat --url http://<új cím>:8800`. Érdemes a routerben fix IP-t adni a szervernek.
+* Az appban a főoldalon a Vissza gomb kilépést kínál fel. A Home gomb a háttérbe teszi az appot.

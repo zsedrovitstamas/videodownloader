@@ -346,6 +346,8 @@ function back() {
   if (stack.length) { var s = stack.pop(); show(s.kind, s.arg, s.focus); return; }
   if (cur.kind !== 'home') { show('home', null, { zone: 'nav', c: 0 }); return; }
   if (focus.zone !== 'nav') setFocus({ zone: 'nav', c: 0 });
+  else if (IN_APP) openModal('Kilépés', 'Bezárod az Otthoni edzés appot?', [
+    { label: 'Maradok', fn: function () {} }, { label: 'Kilépés', fn: function () { window.close(); } }]);
 }
 function refresh() { if (cur) { var f = focus; show(cur.kind, cur.arg, f); } }
 
@@ -548,6 +550,19 @@ function clock() { var d = new Date(); $('clock').textContent = d.getHours() + '
 setInterval(clock, 20000); clock();
 
 /* ---------- Indulás ---------- */
+/* A TV-re telepített app (?app=1) a háttérben tovább él: újra előtérbe kerülve frissítjük a tartalmat. */
+var IN_APP = /[?&]app=1/.test(location.search);
+function reloadData() {
+  if (P || modal || !CAT) return;
+  Promise.all([api('/api/catalog'), api('/api/progress').catch(function () { return PROG; })]).then(function (res) {
+    var changed = res[0].built !== CAT.built || JSON.stringify(res[1]) !== JSON.stringify(PROG);
+    CAT = res[0]; PROG = res[1] || {};
+    if (changed && !P && !modal) { buildTabs(); refresh(); }
+  }).catch(function () {});
+}
+document.addEventListener('visibilitychange', function () { if (!document.hidden) reloadData(); });
+window.addEventListener('focus', reloadData);
+
 Promise.all([api('/api/catalog'), api('/api/progress').catch(function () { return {}; })]).then(function (res) {
   CAT = res[0]; PROG = res[1] || {};
   buildTabs(); show('home', null);

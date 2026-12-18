@@ -3,3 +3,4 @@ __pycache__/
 tv/tv_config.json
 tv/tv_progress.json
 tv/tv_progress.tmp
+tv/webos_build/
