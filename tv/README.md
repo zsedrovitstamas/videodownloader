@@ -88,12 +88,12 @@ Telepítés: dupla kattintás a `tv_app_telepit.bat`-ra. Első alkalommal kéri 
    curl -fsSLO https://raw.githubusercontent.com/zsedrovitstamas/videodownloader/claude/tv-platform/tv/proxmox/install_tv_server.sh
    bash install_tv_server.sh /mnt/nas/torna
    ```
-   Felismeri a `torna` mappa tárait (Lexfit, Paola, Kineto, egyéb videómappák), szolgáltatásként elindítja a szervert (újraindítás után is), és kiírja a címét.
+   A szerver a `torna` mappát figyeli: a Lexfit, Paola és Kineto tükröt bárhol megtalálja a fában (pl. `Pilates/Paola`), a többi felső szintű mappa (Callanetics, Pilates, Shorts…) saját fület kap, benne almappánként egy sor. Szolgáltatásként indul (újraindítás után is), és kiírja a címét.
 4. **Eddigi haladás átvitele (nem kötelező):** másold át a Windows gépről a `tv\tv_progress.json`-t a konténer `/var/lib/edzes-tv/` mappájába (pl. WinSCP-vel, vagy a hoston: `pct push 120 tv_progress.json /var/lib/edzes-tv/tv_progress.json`), majd `systemctl restart edzes-tv`.
 5. **TV-s app átállítása** a Windows gépen: `tv_app_telepit.bat --url http://<konténer IP>:8800`. Érdemes a routerben fix IP-t adni a konténernek.
 
 Utána:
 * Új videó: a letöltők közvetlenül a NAS-ra (`\\DS218\video\torna\...`) mentsenek. A szerver a `library.json` változását magától észreveszi.
-* Új tár (új mappa a `torna`-ban): `RESCAN=1 bash install_tv_server.sh /mnt/nas/torna`
+* Új mappa vagy videó a `torna`-ban: magától megjelenik (fél percen belül, az app újranyitásakor), nem kell semmit futtatni.
 * Kódfrissítés: `bash install_tv_server.sh /mnt/nas/torna` (git pull + újraindítás).
 * Napló: `journalctl -u edzes-tv -f`

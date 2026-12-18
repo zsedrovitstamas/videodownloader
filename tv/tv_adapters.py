@@ -196,16 +196,30 @@ def paola(sid: str, root: Path) -> dict:
 
 # ---------------------------------------------------------------- sima mappa (YouTube, Reels, bármi)
 
-def folder(sid: str, root: Path) -> dict:
-    """Bármely mappa videói, almappánként egy sor. Ha van mellette yt-dlp .info.json, abból veszi a címet,
-    a leírást és a fejezeteket; ha van azonos nevű kép, az lesz a borító."""
+def _skip_dir(name: str) -> bool:
+    # rejtett, rendszer- és Synology-mappák (@eaDir, #recycle), valamint a letöltők mentései (_backup…)
+    return name.startswith((".", "_", "@", "#"))
+
+
+def _natural(s: str):
+    """Természetes sorrend: '2. nap' a '10. nap' elé kerül."""
+    return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", s)]
+
+
+def folder(sid: str, root: Path, exclude=()) -> dict:
+    """Bármely mappa videói; minden videót tartalmazó (al)mappa egy sor, az útvonala a címe
+    (pl. "Kiss Zsuzsi › 21 napos"), a videók természetes sorrendben. Ha van mellette yt-dlp .info.json,
+    abból jön a cím, a leírás és a fejezetek; az azonos nevű kép a borító.
+    Az exclude mappáit (pl. a Paola tükrét, ami külön forrás) kihagyja."""
+    excl = {Path(e).resolve() for e in exclude}
     items, groups = {}, {}
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if not d.startswith((".", "_")))
+        dirnames[:] = sorted((d for d in dirnames if not _skip_dir(d)
+                              and (Path(dirpath) / d).resolve() not in excl), key=_natural)
         names = set(filenames)
-        for fn in sorted(filenames):
+        for fn in sorted(filenames, key=_natural):
             p = Path(dirpath) / fn
-            if p.suffix.lower() not in VIDEO_EXT:
+            if p.suffix.lower() not in VIDEO_EXT or fn.startswith("."):
                 continue
             rel = p.relative_to(root).as_posix()
             stem = p.stem
@@ -226,10 +240,94 @@ def folder(sid: str, root: Path) -> dict:
                 chapters=[{"start": c.get("start_time", 0), "title": c.get("title", "")}
                           for c in info.get("chapters") or []],
             )
-            top = Path(rel).parts[0] if len(Path(rel).parts) > 1 else "Egyéb"
-            groups.setdefault(top, []).append(vid)
-    rows = [{"title": k, "items": v} for k, v in groups.items()]
+            parent = Path(rel).parent
+            groups.setdefault("" if str(parent) == "." else " › ".join(parent.parts), []).append(vid)
+    rows = [{"title": k or "Videók", "items": v} for k, v in sorted(groups.items(), key=lambda kv: _natural(kv[0]))]
     return {"items": items, "rows": rows, "home": list(range(min(1, len(rows))))}
+
+
+KNOWN_TITLES = {"lexfit": "Lexfit", "paola": "Paola Pilates", "kineto": "Kineto-flex"}
+
+
+def _slug(name: str) -> str:
+    import unicodedata
+    s = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", "-", s).strip("-") or "mappa"
+
+
+def detect_sources(base: Path) -> list[dict]:
+    """A base mappafát bejárva kitalálja a forrásokat:
+      * library.json kihívásokkal/programokkal = lexfit, gyűjteményekkel = paola, kurzus.json = kineto
+        (bárhol a fában, pl. Pilates/Paola);
+      * a base minden további felső szintű mappája egy "folder" forrás (saját fül), a fenti speciális
+        tárak kihagyásával; a base-ben közvetlenül lévő videók egy "Egyéb" fülre kerülnek.
+    Az azonosító a típusból / a mappanévből jön, így stabil marad, és a mentett haladás megmarad."""
+    specials, used = [], set()
+
+    def new_id(x):
+        sid = x
+        n = 2
+        while sid in used:
+            sid, n = f"{x}{n}", n + 1
+        used.add(sid)
+        return sid
+
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames[:] = sorted((d for d in dirnames if not _skip_dir(d)), key=_natural)
+        d = Path(dirpath)
+        kind = None
+        if "library.json" in filenames:
+            try:
+                data = _load(d / "library.json")
+            except (OSError, ValueError):
+                data = {}
+            kind = ("lexfit" if "challenges" in data or "programs" in data
+                    else "paola" if "collections" in data or "hubs" in data else None)
+        elif "kurzus.json" in filenames:
+            kind = "kineto"
+        if kind:
+            dirnames[:] = []  # a speciális tár belsejét az adaptere kezeli
+            specials.append({"type": kind, "path": str(d)})
+    out = []
+    special_paths = [Path(s["path"]).resolve() for s in specials]
+    tops = sorted((p for p in base.iterdir() if p.is_dir() and not _skip_dir(p.name)), key=lambda p: _natural(p.name))
+    for top in tops:
+        inner = [sp for sp in special_paths if sp == top.resolve() or top.resolve() in sp.parents]
+        for s in specials:
+            if Path(s["path"]).resolve() in inner:
+                sid = new_id(s["type"])
+                title = KNOWN_TITLES[s["type"]] + ("" if sid == s["type"] else f" ({Path(s['path']).name})")
+                out.append({"id": sid, "type": s["type"], "title": title, "path": s["path"]})
+        if top.resolve() in inner:
+            continue
+        out.append({"id": new_id(_slug(top.name)), "type": "folder", "title": top.name, "path": str(top),
+                    "exclude": [str(sp) for sp in inner]})
+    if any(p.is_file() and p.suffix.lower() in VIDEO_EXT for p in base.iterdir()):
+        out.append({"id": new_id("egyeb"), "type": "folder", "title": "Egyéb", "path": str(base),
+                    "exclude": [str(t) for t in tops]})
+    for s in specials:  # a base maga speciális tár
+        if Path(s["path"]).resolve() == base.resolve():
+            out.insert(0, {"id": new_id(s["type"]), "type": s["type"], "title": KNOWN_TITLES[s["type"]], "path": s["path"]})
+    return out
+
+
+def scan_stamp(base: Path) -> list:
+    """A mappafa "ujjlenyomata": minden mappa módosítási ideje (új/törölt fájl ezt változtatja)
+    és a library.json / kurzus.json fájloké (a letöltő ezeket írja át)."""
+    st = []
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames[:] = sorted(d for d in dirnames if not _skip_dir(d))
+        try:
+            st.append((dirpath, os.stat(dirpath).st_mtime))
+        except OSError:
+            pass
+        for f in ("library.json", "kurzus.json"):
+            if f in filenames:
+                try:
+                    st.append((f"{dirpath}/{f}", os.stat(os.path.join(dirpath, f)).st_mtime))
+                except OSError:
+                    pass
+    return st
 
 
 # ---------------------------------------------------------------- Kineto-flex (LearnWorlds kurzus)

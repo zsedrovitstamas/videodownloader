@@ -15,11 +15,14 @@ body { cursor: default; }
 
 /* felső sáv */
 #nav { display: flex; align-items: center; gap: 1.25rem; padding: 2rem 4rem 1rem; flex: none; }
-#nav .logo { font-size: 1.6rem; font-weight: 700; margin-right: 2rem; color: #9fb4ff; letter-spacing: .02em; }
+#nav .logo { white-space: nowrap; flex: none; font-size: 1.6rem; font-weight: 700; margin-right: 2rem; color: #9fb4ff; letter-spacing: .02em; }
 .tab { font-size: 1.5rem; padding: .6rem 1.6rem; border-radius: 2rem; color: #b8bfcc; border: .2rem solid transparent; }
 .tab.active { color: #fff; background: #262b36; }
 .tab.focus { border-color: #fff; color: #fff; background: #3a4357; }
-#clock { margin-left: auto; white-space: nowrap; font-size: 1.5rem; color: #8a93a6; }
+#tabvp { flex: 1 1 auto; min-width: 0; overflow: hidden; padding: .3rem 0; }
+#tabs { display: flex; gap: 1rem; transition: transform .2s ease; }
+.tab { flex: none; white-space: nowrap; }
+#clock { margin-left: 2rem; white-space: nowrap; font-size: 1.5rem; color: #8a93a6; }
 
 /* oldal: függőleges sorlista */
 #page { position: relative; flex: 1; overflow: hidden; }
@@ -107,7 +110,7 @@ body { cursor: default; }
 </head>
 <body>
 <div id="app">
-  <div id="nav"><span class="logo">Otthoni edzés</span><span id="tabs" style="display:flex;gap:1rem"></span><span id="clock"></span><span id="help">Nyilak: választás · OK: indítás · Vissza: vissza</span></div>
+  <div id="nav"><span class="logo">Otthoni edzés</span><span id="tabvp"><span id="tabs"></span></span><span id="clock"></span><span id="help">Nyilak: választás · OK: indítás · Vissza: vissza</span></div>
   <div id="page"><div id="scroller"></div></div>
 </div>
 
@@ -176,6 +179,7 @@ function buildTabs() {
   navTabs = [{ label: 'Főoldal', kind: 'home' }];
   CAT.sources.forEach(function (s) { navTabs.push({ label: s.title, kind: 'source', arg: s.id }); });
   var box = $('tabs'); box.innerHTML = '';
+  $('help').style.display = navTabs.length > 5 ? 'none' : '';
   navTabs.forEach(function (t, i) {
     var el = document.createElement('span'); el.className = 'tab'; el.textContent = t.label; t.el = el;
     el.onclick = function () { navCol = i; openTab(i); };
@@ -297,7 +301,7 @@ function setFocus(f, fromMouse) {
   var old = document.querySelectorAll('.focus'); for (var i = 0; i < old.length; i++) old[i].classList.remove('focus');
   focus = f;
   if (f.zone === 'rows' && !cur.rows[f.r]) { if (!cur.rows.length) f = focus = { zone: 'nav', c: 0 }; else f.r = cur.rows.length - 1; }
-  if (f.zone === 'nav') { navTabs[f.c].el.classList.add('focus'); navCol = f.c; scrollTo(-1); return; }
+  if (f.zone === 'nav') { navTabs[f.c].el.classList.add('focus'); navCol = f.c; scrollNav(f.c); scrollTo(-1); return; }
   var row = cur.rows[f.r]; if (!row || !row.cards.length) return;
   f.c = Math.max(0, Math.min(f.c, row.cards.length - 1)); row.col = f.c;
   row.cards[f.c].classList.add('focus');
@@ -308,6 +312,15 @@ function setFocus(f, fromMouse) {
   }
   for (var r = Math.max(0, f.r - 1); r <= Math.min(cur.rows.length - 1, f.r + 2); r++) loadImgs(cur.rows[r], r === f.r ? f.c : cur.rows[r].col);
   if (!fromMouse) scrollTo(f.r);
+}
+var navOff = 0;
+function scrollNav(i) {
+  var vp = $('tabvp'), el = navTabs[i].el, first = navTabs[0].el.offsetLeft;
+  var l = el.offsetLeft - first, r = l + el.offsetWidth, w = vp.clientWidth;
+  if (i === 0) navOff = 0;
+  else if (l - 40 < navOff) navOff = Math.max(0, l - 40);
+  else if (r + 40 > navOff + w) navOff = r + 40 - w;
+  $('tabs').style.transform = 'translateX(' + (-navOff) + 'px)';
 }
 function scrollTo(r) {
   var sc = $('scroller'), y = 0;

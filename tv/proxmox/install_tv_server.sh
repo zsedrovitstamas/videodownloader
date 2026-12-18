@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # A TV-SZERVER KONTÉNERBEN/VM-BEN futtasd (Debian/Ubuntu, root). Telepíti a Pythont és a repót,
-# felismeri a tárakat a NAS-mappában, és szolgáltatásként (automatikus indulással) elindítja a szervert.
+# a NAS-mappát figyelve felismeri a tárakat, és szolgáltatásként (automatikus indulással) elindítja a szervert.
 #   bash install_tv_server.sh [NAS-mappa]      # alapból /mnt/nas/torna
 # Újrafuttatva frissíti a kódot (git pull) és újraindítja a szolgáltatást.
 set -euo pipefail
@@ -26,11 +26,11 @@ mkdir -p /var/lib/edzes-tv && chown edzestv: /var/lib/edzes-tv
 CFG=/var/lib/edzes-tv/tv_config.json
 
 [ -d "$MEDIA" ] || { echo "Nem látom a NAS-mappát: $MEDIA  (a hoston előbb futtasd a nas_mount_host.sh-t)"; exit 1; }
-if [ ! -f "$CFG" ] || [ "${RESCAN:-0}" = 1 ]; then
-  [ -f "$CFG" ] || printf '{"port": %s, "progress_file": "tv_progress.json", "sources": []}\n' "$PORT" > "$CFG"
-  python3 "$DIR/tv/tv_server.py" --config "$CFG" --scan "$MEDIA"
-  chown edzestv: "$CFG"
-fi
+# a szerver a MEDIA mappát figyeli: a tárakat (Lexfit, Paola, Kineto, egyéb mappák) magától felismeri,
+# új mappák és videók újraindítás nélkül megjelennek
+[ -f "$CFG" ] || printf '{"port": %s, "progress_file": "tv_progress.json", "sources": []}\n' "$PORT" > "$CFG"
+LANG=C.UTF-8 python3 "$DIR/tv/tv_server.py" --config "$CFG" --scan "$MEDIA"
+chown edzestv: "$CFG"
 
 cat > /etc/systemd/system/edzes-tv.service <<UNIT
 [Unit]
@@ -45,6 +45,8 @@ ExecStart=/usr/bin/python3 $DIR/tv/tv_server.py --config $CFG
 Restart=always
 RestartSec=5
 Environment=PYTHONUNBUFFERED=1
+Environment=LANG=C.UTF-8
+Environment=PYTHONUTF8=1
 
 [Install]
 WantedBy=multi-user.target
@@ -58,4 +60,4 @@ IP=$(hostname -I | awk '{print $1}')
 echo
 echo "Kész. A szerver címe: http://$IP:$PORT"
 echo "A TV-s app átállítása a Windows gépen:  tv_app_telepit.bat --url http://$IP:$PORT"
-echo "Napló: journalctl -u edzes-tv -f   ·   Tárak újrakeresése: RESCAN=1 bash $0 $MEDIA"
+echo "Napló: journalctl -u edzes-tv -f   ·   Kódfrissítés: bash $0 $MEDIA"

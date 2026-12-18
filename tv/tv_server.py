@@ -27,7 +27,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-from tv_adapters import ADAPTERS
+from tv_adapters import ADAPTERS, detect_sources, scan_stamp
 
 HERE = Path(__file__).resolve().parent
 PAGE = HERE / "tv_index.html"
@@ -49,29 +49,43 @@ mimetypes.add_type("image/webp", ".webp")
 
 
 class Library:
-    """A források katalógusa; a library.json változásakor (vagy /api/reload-ra) újraépül."""
+    """A források katalógusa. Forrás jöhet a beállítás "sources" listájából és/vagy a "scan" mappa
+    bejárásából (tv_adapters.detect_sources). Ha a library.json/kurzus.json vagy a mappafa változik
+    (új videó, új mappa), a következő katalógus-kéréskor újraépül (legfeljebb RECHECK mp-enként néz rá)."""
 
-    def __init__(self, sources):
-        self.sources = sources
-        self.roots = {s["id"]: Path(s["path"]) for s in sources}
+    RECHECK = 30
+
+    def __init__(self, sources, scan=None):
+        self.static = list(sources or [])
+        self.scan = Path(scan) if scan else None
+        self.sources = []
+        self.roots = {}
         self.lock = threading.Lock()
         self.stamp = None
+        self.checked = 0.0
         self.data = None
 
     def _stamp(self):
         st = []
-        for s in self.sources:
-            root = self.roots[s["id"]]
+        if self.scan:
+            st.append(scan_stamp(self.scan))
+        for s in self.static:
+            root = Path(s["path"])
             for p in [root / "library.json", root / "kurzus.json", *sorted(root.glob("*/kurzus.json"))]:
                 try:
-                    st.append((p.name, p.stat().st_mtime))
+                    st.append((str(p), p.stat().st_mtime))
                 except OSError:
                     pass
-            st.append(s["id"])
+            if s.get("type") == "folder":
+                st.append(scan_stamp(root))
         return st
 
     def catalog(self, force=False) -> bytes:
         with self.lock:
+            now = time.time()
+            if self.data is not None and not force and now - self.checked < self.RECHECK:
+                return self.data
+            self.checked = now
             stamp = self._stamp()
             if force or self.data is None or stamp != self.stamp:
                 self.data = self._build()
@@ -80,11 +94,26 @@ class Library:
 
     def _build(self) -> bytes:
         out = {"sources": [], "items": {}, "built": time.strftime("%Y-%m-%d %H:%M:%S")}
+        srcs = list(self.static)
+        if self.scan:
+            try:
+                ids = {s["id"] for s in srcs}
+                srcs += [s for s in detect_sources(self.scan) if s["id"] not in ids]
+            except OSError as e:
+                print(f"  HIBA – a {self.scan} mappa nem olvasható: {e}")
+        self.sources = srcs
+        self.roots = {s["id"]: Path(s["path"]) for s in srcs}
         for s in self.sources:
             entry = {"id": s["id"], "title": s.get("title") or s["id"], "rows": [], "home": []}
             try:
-                fn = ADAPTERS[s.get("type", "folder")]
-                res = fn(s["id"], self.roots[s["id"]])
+                kind = s.get("type", "folder")
+                fn = ADAPTERS[kind]
+                if kind == "folder":
+                    res = fn(s["id"], self.roots[s["id"]], s.get("exclude") or ())
+                else:
+                    res = fn(s["id"], self.roots[s["id"]])
+                if not res["rows"]:
+                    continue  # üres mappa: nem kell külön fül
                 entry.update(rows=res["rows"], home=res["home"])
                 out["items"].update(res["items"])
                 n = sum(1 for v in res["items"].values() if v["kind"] == "video")
@@ -276,46 +305,12 @@ def lan_ips():
     return ([main] if main else []), rest
 
 
-KNOWN_TITLES = {"lexfit": "Lexfit", "paola": "Paola Pilates", "kineto": "Kineto-flex"}
-
-
-def detect_sources(base: Path) -> list[dict]:
-    """A base mappa közvetlen almappáiból (és magából a base-ből) kitalálja a tárakat:
-    library.json kihívásokkal = lexfit, gyűjteményekkel = paola, kurzus.json = kineto,
-    egyéb videós mappa = folder (pl. YouTube, Reels). Az id a típus, hogy a mentett haladás megmaradjon."""
-    from tv_adapters import VIDEO_EXT, _course_dirs
-    found, used = [], set()
-    for d in [base] + sorted(p for p in base.iterdir() if p.is_dir() and not p.name.startswith((".", "_", "#", "@"))):
-        kind = None
-        lib = d / "library.json"
-        if lib.is_file():
-            try:
-                data = json.loads(lib.read_text(encoding="utf-8"))
-            except ValueError:
-                data = {}
-            kind = "lexfit" if "challenges" in data or "programs" in data else "paola" if "collections" in data or "hubs" in data else None
-        elif _course_dirs(d):
-            kind = "kineto"
-        elif d != base and any(p.suffix.lower() in VIDEO_EXT for p in d.rglob("*")):
-            kind = "folder"
-        if not kind:
-            continue
-        sid = kind if kind != "folder" else "".join(c for c in d.name.lower() if c.isalnum()) or "mappa"
-        while sid in used:
-            sid += "2"
-        used.add(sid)
-        found.append({"id": sid, "type": kind, "title": KNOWN_TITLES.get(kind, d.name), "path": str(d)})
-        if d == base:
-            break
-    return found
-
-
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", default=str(CONFIG))
     ap.add_argument("--port", type=int)
     ap.add_argument("--scan", metavar="MAPPA",
-                    help="a mappa almappáiból felismeri a tárakat, beírja a beállításba, és kilép")
+                    help="ezt a mappát figyelje (felismeri benne a tárakat), beírja a beállításba, és kilép")
     args = ap.parse_args()
     cfg_path = Path(args.config)
     if args.scan:
@@ -323,11 +318,12 @@ def main():
         srcs = detect_sources(Path(args.scan))
         if not srcs:
             sys.exit(f"Nem találtam tárat itt: {args.scan}")
-        cfg["sources"] = srcs
+        cfg["scan"] = args.scan
+        cfg["sources"] = []
         cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
         for s in srcs:
-            print(f"  {s['title']:<16} ({s['type']}): {s['path']}")
-        print(f"Beírva: {cfg_path}")
+            print(f"  {s['title']:<20} ({s['type']}): {s['path']}")
+        print(f"Beírva: {cfg_path}  (a mappát induláskor és változáskor újra bejárja, új mappák maguktól megjelennek)")
         return
     if not cfg_path.exists():
         cfg_path.write_text(json.dumps(DEFAULT_CONFIG, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -338,7 +334,7 @@ def main():
     if not prog_path.is_absolute():
         prog_path = cfg_path.parent / prog_path
 
-    Handler.lib = Library(cfg["sources"])
+    Handler.lib = Library(cfg.get("sources"), cfg.get("scan"))
     Handler.prog = Progress(prog_path)
     print("Tárak beolvasása...")
     Handler.lib.catalog()
