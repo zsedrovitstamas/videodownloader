@@ -70,3 +70,30 @@ Telepítés: dupla kattintás a `tv_app_telepit.bat`-ra. Első alkalommal kéri 
 * A Developer Mode munkamenete korlátozott ideig él: a Developer Mode appban időnként nyomd meg az **EXTEND** gombot. Ha lejár, a TV törli az appot. Ilyenkor kapcsold vissza a fejlesztői módot, és futtasd újra a `tv_app_telepit.bat`-ot.
 * Ha a szerver címe változik (NAS), futtasd újra: `tv_app_telepit.bat --url http://<új cím>:8800`. Érdemes a routerben fix IP-t adni a szervernek.
 * Az appban a főoldalon a Vissza gomb kilépést kínál fel. A Home gomb a háttérbe teszi az appot.
+
+## Szerver Proxmoxon, videók a NAS-ról
+
+Így a Windows gépnek nem kell bekapcsolva lennie. A szerver egy kis Debian konténerben (LXC) fut, a videókat a NAS SMB-megosztásáról, csak olvasva éri el.
+
+1. **Konténer:** a Proxmox felületén *Create CT*, Debian 12 sablon, 1 mag, 512 MB RAM, 4 GB lemez, hálózat DHCP-vel (vagy fix IP-vel). Nem privilegizált lehet. Jegyezd fel a CT ID-t (pl. 120).
+2. **NAS felcsatolása (a Proxmox hoston, Shell):**
+   ```
+   curl -fsSLO https://raw.githubusercontent.com/zsedrovitstamas/videodownloader/claude/tv-platform/tv/proxmox/nas_mount_host.sh
+   bash nas_mount_host.sh
+   ```
+   Kéri a NAS IP-címét, a megosztás nevét (`video`), egy NAS-felhasználót (elég az olvasási jog) és a CT ID-t. A jelszót a hoston egy csak root által olvasható fájlba (`/root/.smb-nas-video`) teszi. A megosztás a konténerben `/mnt/nas` alatt látszik, a tárak tehát `/mnt/nas/torna/...` alatt lesznek.
+3. **Szerver telepítése (a konténer konzolján):**
+   ```
+   apt-get update && apt-get install -y curl
+   curl -fsSLO https://raw.githubusercontent.com/zsedrovitstamas/videodownloader/claude/tv-platform/tv/proxmox/install_tv_server.sh
+   bash install_tv_server.sh /mnt/nas/torna
+   ```
+   Felismeri a `torna` mappa tárait (Lexfit, Paola, Kineto, egyéb videómappák), szolgáltatásként elindítja a szervert (újraindítás után is), és kiírja a címét.
+4. **Eddigi haladás átvitele (nem kötelező):** másold át a Windows gépről a `tv\tv_progress.json`-t a konténer `/var/lib/edzes-tv/` mappájába (pl. WinSCP-vel, vagy a hoston: `pct push 120 tv_progress.json /var/lib/edzes-tv/tv_progress.json`), majd `systemctl restart edzes-tv`.
+5. **TV-s app átállítása** a Windows gépen: `tv_app_telepit.bat --url http://<konténer IP>:8800`. Érdemes a routerben fix IP-t adni a konténernek.
+
+Utána:
+* Új videó: a letöltők közvetlenül a NAS-ra (`\\DS218\video\torna\...`) mentsenek. A szerver a `library.json` változását magától észreveszi.
+* Új tár (új mappa a `torna`-ban): `RESCAN=1 bash install_tv_server.sh /mnt/nas/torna`
+* Kódfrissítés: `bash install_tv_server.sh /mnt/nas/torna` (git pull + újraindítás).
+* Napló: `journalctl -u edzes-tv -f`
