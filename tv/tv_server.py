@@ -276,12 +276,59 @@ def lan_ips():
     return ([main] if main else []), rest
 
 
+KNOWN_TITLES = {"lexfit": "Lexfit", "paola": "Paola Pilates", "kineto": "Kineto-flex"}
+
+
+def detect_sources(base: Path) -> list[dict]:
+    """A base mappa közvetlen almappáiból (és magából a base-ből) kitalálja a tárakat:
+    library.json kihívásokkal = lexfit, gyűjteményekkel = paola, kurzus.json = kineto,
+    egyéb videós mappa = folder (pl. YouTube, Reels). Az id a típus, hogy a mentett haladás megmaradjon."""
+    from tv_adapters import VIDEO_EXT, _course_dirs
+    found, used = [], set()
+    for d in [base] + sorted(p for p in base.iterdir() if p.is_dir() and not p.name.startswith((".", "_", "#", "@"))):
+        kind = None
+        lib = d / "library.json"
+        if lib.is_file():
+            try:
+                data = json.loads(lib.read_text(encoding="utf-8"))
+            except ValueError:
+                data = {}
+            kind = "lexfit" if "challenges" in data or "programs" in data else "paola" if "collections" in data or "hubs" in data else None
+        elif _course_dirs(d):
+            kind = "kineto"
+        elif d != base and any(p.suffix.lower() in VIDEO_EXT for p in d.rglob("*")):
+            kind = "folder"
+        if not kind:
+            continue
+        sid = kind if kind != "folder" else "".join(c for c in d.name.lower() if c.isalnum()) or "mappa"
+        while sid in used:
+            sid += "2"
+        used.add(sid)
+        found.append({"id": sid, "type": kind, "title": KNOWN_TITLES.get(kind, d.name), "path": str(d)})
+        if d == base:
+            break
+    return found
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", default=str(CONFIG))
     ap.add_argument("--port", type=int)
+    ap.add_argument("--scan", metavar="MAPPA",
+                    help="a mappa almappáiból felismeri a tárakat, beírja a beállításba, és kilép")
     args = ap.parse_args()
     cfg_path = Path(args.config)
+    if args.scan:
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8")) if cfg_path.exists() else dict(DEFAULT_CONFIG)
+        srcs = detect_sources(Path(args.scan))
+        if not srcs:
+            sys.exit(f"Nem találtam tárat itt: {args.scan}")
+        cfg["sources"] = srcs
+        cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+        for s in srcs:
+            print(f"  {s['title']:<16} ({s['type']}): {s['path']}")
+        print(f"Beírva: {cfg_path}")
+        return
     if not cfg_path.exists():
         cfg_path.write_text(json.dumps(DEFAULT_CONFIG, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"Létrehoztam a beállítást: {cfg_path}  (itt írhatod át a tárak helyét)")
