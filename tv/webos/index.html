@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="hu">
+<head>
+<meta charset="utf-8">
+<title>Otthoni edzés</title>
+<style>
+  html { font-size: calc(100vw / 120); }
+  html, body { margin: 0; height: 100%; background: #0e1014; color: #eef0f4; font-family: "LG Smart UI", Arial, sans-serif; }
+  .box { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); text-align: center; max-width: 80rem; }
+  h1 { font-size: 3rem; color: #9fb4ff; margin: 0 0 1.5rem; }
+  p { font-size: 1.6rem; line-height: 1.5; color: #c6ccd8; }
+  code { color: #fff; }
+</style>
+</head>
+<body>
+<div class="box">
+  <h1>Otthoni edzés</h1>
+  <p id="msg">Kapcsolódás...</p>
+</div>
+<script>
+/* Indító: a felület és a tartalom a gépen (később a NAS-on) futó tv_server.py-ból jön, ezért új videóhoz
+   nem kell újratelepíteni az appot. A címet a tv_app.py írja be csomagoláskor. */
+var SERVER = '__SERVER_URL__';
+var msg = document.getElementById('msg');
+var tries = 0;
+function attempt() {
+  tries++;
+  fetch(SERVER + '/api/progress', { mode: 'no-cors', cache: 'no-store' }).then(function () {
+    location.replace(SERVER + '/?app=1');
+  }).catch(function () {
+    msg.innerHTML = 'A szerver nem érhető el: <code>' + SERVER + '</code><br>' +
+      'Indítsd el a gépen a <code>tv_start.bat</code>-ot. Újrapróbálom... (' + tries + ')<br><br>Kilépés: Vissza gomb';
+    setTimeout(attempt, 4000);
+  });
+}
+document.addEventListener('keydown', function (e) {
+  if (e.keyCode === 461 || e.keyCode === 27) { e.preventDefault(); window.close(); }
+});
+attempt();
+</script>
+</body>
+</html>

@@ -1,2 +1,13 @@
 .venv/
 __pycache__/
+tv/tv_config.json
+tv/tv_progress.json
+tv/tv_progress.tmp
+tv/tv_people.json
+tv/tv_people.tmp
+tv/tv_withings.json
+tv/tv_withings.tmp
+tv/tv_workouts.json
+tv/tv_workouts.tmp
+tv/tv_workouts.serult
+tv/webos_build/
