@@ -29,7 +29,9 @@ A TV megjegyzi, hol tartasz (a szerveren, `tv_progress.json`): a félbehagyott v
 
 ## Edzésnapló
 
-A szerver a lejátszásból magától naplózza az edzéseket (`tv_workouts.json`, a `tv_progress.json` mellett). Legalább 5 perc tényleges lejátszás számít edzésnek; a 15 percnél rövidebb szünettel egymás után nézett videók egy edzésbe kerülnek, a szünet nem számít aktív időnek. A lezárult edzések: `http://<szerver>:8800/api/workouts` (`?since=<unix idő>` = csak az újabbak). Ez lesz a forrása a telefonos (Health Connect → Withings) átadásnak.
+A szerver a lejátszásból magától naplózza az edzéseket (`tv_workouts.json`, a `tv_progress.json` mellett). Legalább 5 perc tényleges lejátszás számít edzésnek; a 15 percnél rövidebb szünettel egymás után nézett videók egy edzésbe kerülnek, a szünet nem számít aktív időnek. A lezárult edzések: `http://<szerver>:8800/api/workouts` (`?since=<unix idő>` = csak az újabbak).
+
+**Napló oldal:** `http://<szerver>:8800/naplo` (gépről vagy telefonról, a helyi hálózaton). Ha a Withings össze van kötve, az órával mért edzések mellett ott a pulzus, a kalória és az, hogy közben melyik videó ment. A párosítás időbeli átfedés alapján történik. Az összekötés lépései az oldalon vannak; a szerver csak olvas a Withingsből, félóránként. A kulcsok a `tv_withings.json`-ban vannak, ezt ne oszd meg.
 
 ## Források (`tv_config.json`)
 

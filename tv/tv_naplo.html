@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="hu"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Edzésnapló</title><style>
+body{background:#101418;color:#e8edf0;font:16px/1.5 system-ui,sans-serif;max-width:44rem;margin:0 auto;padding:1rem}
+h1{font-size:1.5rem}.k{background:#1b2228;border-radius:12px;padding:.9rem 1.1rem;margin:.7rem 0}
+.f{display:flex;justify-content:space-between;flex-wrap:wrap;gap:.2rem 1rem}.m{color:#9fb0ba;font-size:.92rem}
+ul{margin:.4rem 0 0;padding-left:1.2rem}input{width:100%;box-sizing:border-box;padding:.6rem;margin:.25rem 0 .6rem;border-radius:8px;border:1px solid #44525c;background:#0c1013;color:inherit;font:inherit}
+button{padding:.6rem 1.1rem;border:0;border-radius:8px;background:#2fae87;color:#04120d;font:inherit;font-weight:600;cursor:pointer}
+a{color:#6fd3b3}.e{color:#ffb4a0}code{word-break:break-all}[hidden]{display:none}
+</style></head><body>
+<h1>Edzésnapló</h1><p class="m" id="st"></p><p class="e" id="err"></p>
+<details class="k" id="setup"><summary>Withings összekötése</summary>
+<ol><li>A <a href="https://developer.withings.com/dashboard/" target="_blank" rel="noopener">Withings fejlesztői oldalán</a> hozz létre egy „Public API integration” alkalmazást (környezet: Development). A visszatérési cím (callback): <code id="cb"></code></li>
+<li>Írd be a kapott kulcsokat, és engedélyezd a hozzáférést:<input id="cid" placeholder="Client ID" autocomplete="off"><input id="sec" type="password" placeholder="Secret" autocomplete="off"><button id="go">Engedélyezés</button></li>
+<li>Engedélyezés után egy GitHub-oldalra jutsz. Fél percen belül másold ide a <b>teljes címsort</b>:<input id="url" placeholder="https://github.com/…?code=…" autocomplete="off"><button id="fin">Összekötés</button></li></ol></details>
+<div id="list"></div>
+<script>
+const $=i=>document.getElementById(i),el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
+const post=async(p,b)=>{const r=await fetch(p,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}),j=await r.json();if(!r.ok)throw Error(j.error||r.status);return j};
+const d=(t,o)=>new Date(t*1000).toLocaleString('hu-HU',o),perc=s=>Math.max(1,Math.round(s/60))+' perc';
+async function load(){
+  const j=await(await fetch('/api/naplo')).json(),s=j.withings;$('cb').textContent=s.redirect;
+  $('st').textContent=s.connected?'Withings összekötve'+(s.synced?', utolsó frissítés: '+d(s.synced,{dateStyle:'short',timeStyle:'short'}):''):'A Withings még nincs összekötve, csak a TV-n lejátszott edzések látszanak.';
+  $('err').textContent=s.error||'';$('setup').open=!s.connected;
+  $('list').replaceChildren(...j.entries.map(w=>{const k=el('div','k'),f=el('div','f');
+    f.append(el('b','',d(w.start,{month:'long',day:'numeric',weekday:'long',hour:'2-digit',minute:'2-digit'})),el('span','',w.name+' · '+perc(w.watch?w.end-w.start:w.active)));k.append(f);
+    k.append(el('div','m',w.watch?[w.hr&&'átlagpulzus '+w.hr,w.hr_max&&'max. '+w.hr_max,w.kcal&&Math.round(w.kcal)+' kcal'].filter(Boolean).join(' · '):'Órás mérés nem tartozik hozzá'));
+    if(w.videos.length){const u=el('ul');w.videos.forEach(v=>u.append(el('li','',v.title+' ('+perc(v.active)+')')));k.append(u)}
+    return k}));
+  if(!j.entries.length)$('list').append(el('p','m','Még nincs naplózott edzés.'));
+}
+$('go').onclick=async()=>{const w=window.open('','_blank');try{const j=await post('/api/withings/begin',{id:$('cid').value,secret:$('sec').value});if(w)w.location=j.url;else location=j.url}catch(e){if(w)w.close();$('err').textContent=e.message}};
+$('fin').onclick=async()=>{try{await post('/api/withings/finish',{url:$('url').value});$('url').value='';load()}catch(e){$('err').textContent=e.message}};
+load();
+</script></body></html>

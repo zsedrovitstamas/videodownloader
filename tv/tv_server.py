@@ -31,10 +31,12 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 from tv_adapters import ADAPTERS, detect_sources, scan_stamp
+from tv_withings import Withings, WithingsError, journal
 from tv_workouts import Workouts
 
 HERE = Path(__file__).resolve().parent
 PAGE = HERE / "tv_index.html"
+JOURNAL = HERE / "tv_naplo.html"
 CONFIG = HERE / "tv_config.json"
 DEFAULT_CONFIG = {
     "port": 8800,
@@ -264,6 +266,7 @@ class Handler(BaseHTTPRequestHandler):
     lib: Library
     prog: Progress
     work: Workouts
+    withings: Withings
     thumbs: Thumbs
 
     def log_message(self, fmt, *args):  # csendes napló: csak a hibák
@@ -300,6 +303,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, self.lib.catalog(force=True))
             if path == "/api/progress":
                 return self._send(200, self.prog.dump())
+            if path == "/naplo":
+                return self._send(200, JOURNAL.read_bytes(), "text/html; charset=utf-8")
+            if path == "/api/naplo":
+                body = {"withings": self.withings.status(),
+                        "entries": journal(self.withings.workouts(), self.work.finished())}
+                return self._send(200, json.dumps(body, ensure_ascii=False).encode("utf-8"))
             if path == "/api/workouts":
                 try:
                     since = float(parse_qs(urlparse(self.path).query).get("since", ["0"])[0])
@@ -323,7 +332,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
-            if urlparse(self.path).path != "/api/progress":
+            path = urlparse(self.path).path
+            if path.startswith("/api/withings/"):
+                return self._withings(path)
+            if path != "/api/progress":
                 return self._send(404, b"{}")
             n = int(self.headers.get("Content-Length") or 0)
             if n > 65536:
@@ -371,6 +383,24 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
+
+    def _withings(self, path):
+        # a JSON-típus megkövetelése miatt idegen weboldal nem tud ide a böngészőn át beküldeni
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > 65536 or not (self.headers.get("Content-Type") or "").startswith("application/json"):
+            return self._send(400, b'{"error":"bad request"}')
+        rec = json.loads(self.rfile.read(n) or b"{}")
+        try:
+            if path == "/api/withings/begin":
+                out = {"url": self.withings.begin(str(rec.get("id") or ""), str(rec.get("secret") or ""))}
+            elif path == "/api/withings/finish":
+                self.withings.finish(str(rec.get("url") or ""))
+                out = {"ok": True}
+            else:
+                return self._send(404, b"{}")
+            self._send(200, json.dumps(out).encode("utf-8"))
+        except (WithingsError, OSError) as e:
+            self._send(502, json.dumps({"error": str(e)}, ensure_ascii=False).encode("utf-8"))
 
     def _log_workout(self, rec):
         vid = str(rec.get("id", ""))[:500]
@@ -499,6 +529,8 @@ def main():
     Handler.lib = Library(cfg.get("sources"), cfg.get("scan"))
     Handler.prog = Progress(prog_path)
     Handler.work = Workouts(prog_path.with_name("tv_workouts.json"))
+    Handler.withings = Withings(prog_path.with_name("tv_withings.json"))
+    threading.Thread(target=Handler.withings.loop, daemon=True).start()
     cache = Path(cfg.get("thumb_cache", "tv_thumbs"))
     if not cache.is_absolute():
         cache = cfg_path.parent / cache
@@ -518,6 +550,7 @@ def main():
         print(f"    http://{ip}:{port}")
     if main_ip and other:
         print("(Ha ez nem érhető el a TV-ről, a gép további címei: " + ", ".join(other) + ")")
+    print("Edzésnapló (gépről, telefonról): ugyanez a cím /naplo végződéssel")
     print(f"Ezen a gépen: http://localhost:{port}\nLeállítás: Ctrl+C vagy zárd be az ablakot.")
     try:
         srv.serve_forever()

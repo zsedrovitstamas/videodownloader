@@ -58,12 +58,13 @@ class Workouts:
             gap = now - w["end"]
             v = next((x for x in w["videos"] if x["id"] == vid), None)
             if v is None:
-                v = {"id": vid, "title": item.get("title") or vid, "kind": kind_of(vid, item), "active": 0}
+                v = {"id": vid, "title": item.get("title") or vid, "kind": kind_of(vid, item), "active": 0,
+                     "start": now, "end": now}
                 w["videos"].append(v)
             if gap <= TICK_GAP:
                 w["active"] += gap
                 v["active"] += gap
-            w["end"] = now
+            w["end"] = v["end"] = now
             del self.data[:-KEEP]
             tmp = self.path.with_suffix(".tmp")
             tmp.write_text(json.dumps(self.data, ensure_ascii=False), encoding="utf-8")
