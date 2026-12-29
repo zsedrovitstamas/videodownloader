@@ -32,7 +32,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from tv_adapters import ADAPTERS, detect_sources, scan_stamp
 from tv_withings import Withings, WithingsError, journal
-from tv_workouts import Workouts
+from tv_workouts import People, Workouts
 
 HERE = Path(__file__).resolve().parent
 PAGE = HERE / "tv_index.html"
@@ -266,6 +266,7 @@ class Handler(BaseHTTPRequestHandler):
     lib: Library
     prog: Progress
     work: Workouts
+    people: People
     withings: Withings
     thumbs: Thumbs
 
@@ -305,8 +306,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, self.prog.dump())
             if path == "/naplo":
                 return self._send(200, JOURNAL.read_bytes(), "text/html; charset=utf-8")
+            if path == "/api/people":
+                return self._send(200, json.dumps(self.people.d, ensure_ascii=False).encode("utf-8"))
             if path == "/api/naplo":
-                body = {"withings": self.withings.status(),
+                body = {"withings": self.withings.status(), "people": self.people.d["people"],
                         "entries": journal(self.withings.workouts(), self.work.finished())}
                 return self._send(200, json.dumps(body, ensure_ascii=False).encode("utf-8"))
             if path == "/api/workouts":
@@ -335,6 +338,8 @@ class Handler(BaseHTTPRequestHandler):
             path = urlparse(self.path).path
             if path.startswith("/api/withings/"):
                 return self._withings(path)
+            if path in ("/api/people", "/api/who", "/api/naplo/who"):
+                return self._people(path)
             if path != "/api/progress":
                 return self._send(404, b"{}")
             n = int(self.headers.get("Content-Length") or 0)
@@ -384,12 +389,35 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
-    def _withings(self, path):
+    def _json(self) -> dict:
         # a JSON-típus megkövetelése miatt idegen weboldal nem tud ide a böngészőn át beküldeni
         n = int(self.headers.get("Content-Length") or 0)
         if n > 65536 or not (self.headers.get("Content-Type") or "").startswith("application/json"):
-            return self._send(400, b'{"error":"bad request"}')
+            raise ValueError("content")
         rec = json.loads(self.rfile.read(n) or b"{}")
+        if not isinstance(rec, dict):
+            raise ValueError("object")
+        return rec
+
+    def _people(self, path):
+        rec = self._json()
+        if path == "/api/people":  # a teljes névsor
+            if not isinstance(rec.get("people"), list):
+                raise ValueError("people")
+            self.people.update(people=rec["people"])
+        elif path == "/api/who":  # választás a TV-n
+            who = self.people.valid(rec.get("who"))
+            self.people.update(last=who)
+            self.work.choose(who)
+        else:  # javítás a naplóban
+            ids = rec.get("ids")
+            if not isinstance(ids, list):
+                raise ValueError("ids")
+            self.work.set_who(ids, self.people.valid(rec.get("who")))
+        self._send(200, b'{"ok":true}')
+
+    def _withings(self, path):
+        rec = self._json()
         try:
             if path == "/api/withings/begin":
                 out = {"url": self.withings.begin(str(rec.get("id") or ""), str(rec.get("secret") or ""))}
@@ -529,6 +557,7 @@ def main():
     Handler.lib = Library(cfg.get("sources"), cfg.get("scan"))
     Handler.prog = Progress(prog_path)
     Handler.work = Workouts(prog_path.with_name("tv_workouts.json"))
+    Handler.people = People(prog_path.with_name("tv_people.json"))
     Handler.withings = Withings(prog_path.with_name("tv_withings.json"))
     threading.Thread(target=Handler.withings.loop, daemon=True).start()
     cache = Path(cfg.get("thumb_cache", "tv_thumbs"))

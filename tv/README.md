@@ -27,9 +27,11 @@ A gépen billentyűzettel is kipróbálható: nyilak, Enter, Esc, és R/G/Y/B a 
 
 A TV megjegyzi, hol tartasz (a szerveren, `tv_progress.json`): a félbehagyott videók a főoldal **Folytatás** sorában vannak, a kész videókon pipa, a programoknál „Folytatás: N. videó” gomb.
 
-## Emlékeztető az órához
+## Ki edz most? és emlékeztető az órához
 
-Az első videó indításakor a TV 8 másodpercre kiírja: „Indítsd el az órán az edzést”. Egy edzésen belül a további videóknál nem jelenik meg, 15 perc kihagyás után viszont újra.
+Az edzés első videója előtt a TV megkérdezi, ki edz (többen is bejelölhetők, a legutóbbi választás van előre bejelölve), és emlékeztet, hogy indítsd el az órán az edzést. OK-ra indul a videó. Ha 20 másodpercig senki nem nyúl a távirányítóhoz, név nélkül indul. 5 perc szünet után újra kérdez: ha mások folytatják, az új edzés a naplóban.
+
+A neveket a `/naplo` oldalon, a „Kik edzenek?” résznél lehet felvenni (`tv_people.json`, csak a szerveren). Amíg nincs név, csak az emlékeztető jelenik meg 8 másodpercre. Ugyanitt utólag is javítható, ki edzett.
 
 ## Edzésnapló
 

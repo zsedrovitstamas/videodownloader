@@ -101,8 +101,8 @@ body { cursor: default; }
 #modal .box { background: #1a1e26; border-radius: 1.2rem; padding: 2.5rem 3rem; min-width: 50rem; max-width: 80rem; }
 #modal h3 { font-size: 2rem; margin: 0 0 .6rem; }
 #modal p { font-size: 1.35rem; color: #aab3c5; margin: 0 0 2rem; }
-#modal .btns { display: flex; }
-#modal .btns > * + * { margin-left: 1.5rem; }
+#modal .btns { display: flex; flex-wrap: wrap; margin-bottom: -1rem; }
+#modal .btns > * { margin-right: 1.5rem; margin-bottom: 1rem; }
 
 #toast { position: fixed; left: 50%; top: 3rem; transform: translateX(-50%); background: rgba(30,34,44,.95); padding: 1rem 2rem;
   border-radius: .8rem; font-size: 1.4rem; z-index: 30; display: none; }
@@ -389,35 +389,65 @@ function refresh() { if (cur) { var f = focus; show(cur.kind, cur.arg, f); } }
 /* ---------- Ablak (modal) ---------- */
 var modal = null;
 function openModal(title, text, buttons) {
+  clearTimeout(openModal.t);
   modal = { buttons: buttons, i: 0 };
   $('mtitle').textContent = title; $('mtext').textContent = text || '';
   var box = $('mbtns'); box.innerHTML = '';
   buttons.forEach(function (b, i) {
     var el = document.createElement('div'); el.className = 'btn'; el.textContent = b.label; b.el = el; box.appendChild(el);
-    el.onclick = function () { closeModal(); b.fn(); };
+    el.onclick = function () { pressModal(b); };
     el.onmouseenter = function () { modalFocus(i); };
   });
   $('modal').className = 'on'; modalFocus(0);
 }
 function modalFocus(i) { modal.i = i; modal.buttons.forEach(function (b, j) { b.el.className = 'btn' + (i === j ? ' focus' : ''); }); }
-function closeModal() { modal = null; $('modal').className = ''; }
+function closeModal() { clearTimeout(openModal.t); modal = null; $('modal').className = ''; }
+/* keep: kapcsoló gomb, megnyomva nem zárja be az ablakot */
+function pressModal(b) { if (!b.keep) closeModal(); b.fn(b); }
 function modalKey(k) {
+  clearTimeout(openModal.t);
   if (k === K.LEFT) modalFocus(Math.max(0, modal.i - 1));
   else if (k === K.RIGHT) modalFocus(Math.min(modal.buttons.length - 1, modal.i + 1));
-  else if (k === K.OK) { var b = modal.buttons[modal.i]; closeModal(); b.fn(); }
+  else if (k === K.OK) pressModal(modal.buttons[modal.i]);
   else if (k === K.BACK) { var c = modal.cancel; closeModal(); if (c) c(); }
 }
 
 /* ---------- Lejátszó ---------- */
 var P = null;   // {list, idx, id, it, loop:{a,b,chap}, speeds}
 var SPEEDS = [1, 0.75, 0.5];
-/* Emlékeztető az órás mérésre: edzésenként csak az első videónál (15 perc kihagyás után új edzés, mint a naplóban) */
-var lastPlay = 0, WATCH_GAP = 15 * 60 * 1000;
-function remindWatch() {
-  if (Date.now() - lastPlay > WATCH_GAP) toast('⌚ Indítsd el az órán az edzést', 8000);
-  lastPlay = Date.now();
-}
+/* Edzés elején: emlékeztető az órára és „Ki edz most?”. 5 perc szünet után kérdez újra; ha ugyanazt választják,
+   a szerver 15 percen belül ugyanannak az edzésnek veszi. Ha nincs felvett név, csak az emlékeztető jelenik meg. */
+var lastPlay = 0, ASK_GAP = 5 * 60 * 1000, WATCH_GAP = 15 * 60 * 1000, AUTO_START = 20000;
+var WATCH_MSG = '⌚ Indítsd el az órán az edzést', asking = false;
 var v = $('video');
+
+function play(list, idx, start) {
+  var idle = Date.now() - lastPlay;
+  if (idle <= ASK_GAP) return startVideo(list, idx, start);
+  if (asking) return;
+  asking = true;
+  api('/api/people').catch(function () { return { people: [], last: [] }; }).then(function (r) {
+    asking = false;
+    if (r.people && r.people.length) return askWho(r, function () { startVideo(list, idx, start); });
+    startVideo(list, idx, start);
+    if (idle > WATCH_GAP) toast(WATCH_MSG, 8000);
+  });
+}
+function askWho(r, go) {
+  var on = {};
+  r.last.forEach(function (n) { on[n] = true; });
+  function text(n) { return (on[n] ? '✓ ' : '+ ') + n; }
+  var btns = [{ label: '▶ Indítás', fn: function () {
+    var who = r.people.filter(function (n) { return on[n]; });
+    if (!who.length) return go();
+    api('/api/who', { who: who }).catch(function () {}).then(go);
+  } }];
+  r.people.forEach(function (n) {
+    btns.push({ label: text(n), keep: true, fn: function (b) { on[n] = !on[n]; b.el.textContent = text(n); } });
+  });
+  openModal('Ki edz most?', WATCH_MSG, btns);
+  openModal.t = setTimeout(function () { closeModal(); go(); }, AUTO_START);  // nem választottak: név nélkül indul
+}
 
 function askPlay(list, idx) {
   var id = list[idx], p = PROG[id];
@@ -429,7 +459,7 @@ function askPlay(list, idx) {
   } else play(list, idx, 0);
 }
 
-function play(list, idx, start) {
+function startVideo(list, idx, start) {
   var id = list[idx], it = item(id);
   if (!it) return;
   if (start == null) { var p = PROG[id]; start = (p && !p.done && p.pos > 15 && p.dur && p.pos < p.dur - 20) ? p.pos : 0; }
@@ -449,7 +479,7 @@ function play(list, idx, start) {
   };
   v.load();
   showOv();
-  remindWatch();
+  lastPlay = Date.now();
 }
 
 function chapterAt(t) {

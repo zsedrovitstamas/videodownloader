@@ -162,14 +162,17 @@ def journal(watch: list, tv: list) -> list:
     """Az órás edzések a hozzájuk tartozó videókkal, plusz a TV-s edzések, amelyekhez nem volt órás mérés."""
     out, used = [], set()
     for w in watch:
-        vids = []
+        vids, ids, who = [], [], []
         for s in tv:
             for v in s["videos"]:
                 a, b = v.get("start", s["start"]), v.get("end", s["end"])
                 if min(b, w["end"]) - max(a, w["start"]) >= MIN_OVERLAP and v["active"] >= 30:
                     vids.append(v)
                     used.add((s["id"], v["id"]))
-        out.append({**w, "watch": True, "name": CATEGORY.get(w["category"], "Edzés"),
+                    if s["id"] not in ids:
+                        ids.append(s["id"])
+                        who += [n for n in s.get("who", []) if n not in who]
+        out.append({**w, "watch": True, "name": CATEGORY.get(w["category"], "Edzés"), "tv": ids, "who": who,
                     "videos": [{"title": v["title"], "active": v["active"]} for v in vids]})
     for s in tv:  # ami az órás mérésen kívül ment, külön tétel (rövid belenézés nem)
         rest = [v for v in s["videos"] if (s["id"], v["id"]) not in used]
@@ -177,6 +180,6 @@ def journal(watch: list, tv: list) -> list:
         if active >= MIN_ACTIVE:
             out.append({"start": min(v.get("start", s["start"]) for v in rest),
                         "end": max(v.get("end", s["end"]) for v in rest),
-                        "active": active, "watch": False, "name": "TV",
+                        "active": active, "watch": False, "name": "TV", "tv": [s["id"]], "who": s.get("who", []),
                         "videos": [{"title": v["title"], "active": v["active"]} for v in rest]})
     return sorted(out, key=lambda x: -x["start"])

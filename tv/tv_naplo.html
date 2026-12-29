@@ -6,26 +6,34 @@ h1{font-size:1.5rem}.k{background:#1b2228;border-radius:12px;padding:.9rem 1.1re
 .f{display:flex;justify-content:space-between;flex-wrap:wrap;gap:.2rem 1rem}.m{color:#9fb0ba;font-size:.92rem}
 ul{margin:.4rem 0 0;padding-left:1.2rem}input{width:100%;box-sizing:border-box;padding:.6rem;margin:.25rem 0 .6rem;border-radius:8px;border:1px solid #44525c;background:#0c1013;color:inherit;font:inherit}
 button{padding:.6rem 1.1rem;border:0;border-radius:8px;background:#2fae87;color:#04120d;font:inherit;font-weight:600;cursor:pointer}
-a{color:#6fd3b3}.e{color:#ffb4a0}code{word-break:break-all}[hidden]{display:none}
+a{color:#6fd3b3}.p{margin:.5rem .4rem 0 0;padding:.25rem .8rem;background:#2a343c;color:#9fb0ba;font-weight:400}.p.on{background:#2fae87;color:#04120d;font-weight:600}.e{color:#ffb4a0}code{word-break:break-all}[hidden]{display:none}
 </style></head><body>
 <h1>Edzésnapló</h1><p class="m" id="st"></p><p class="e" id="err"></p>
-<details class="k" id="setup"><summary>Withings összekötése</summary>
+<details class="k" id="setup"><summary>Withings összekötése (nem kötelező)</summary>
 <ol><li>A <a href="https://developer.withings.com/dashboard/" target="_blank" rel="noopener">Withings fejlesztői oldalán</a> hozz létre egy „Public API integration” alkalmazást (környezet: Development). A visszatérési cím (callback): <code id="cb"></code></li>
 <li>Írd be a kapott kulcsokat, és engedélyezd a hozzáférést:<input id="cid" placeholder="Client ID" autocomplete="off"><input id="sec" type="password" placeholder="Secret" autocomplete="off"><button id="go">Engedélyezés</button></li>
 <li>Engedélyezés után egy GitHub-oldalra jutsz. Fél percen belül másold ide a <b>teljes címsort</b>:<input id="url" placeholder="https://github.com/…?code=…" autocomplete="off"><button id="fin">Összekötés</button></li></ol></details>
+<details class="k"><summary>Kik edzenek?</summary><p class="m">Az itt felvett nevek közül lehet választani a TV-n az edzés elején. Egy névre kattintva törlöd a listáról, a régi edzéseknél megmarad.</p><div id="ppl"></div>
+<input id="nm" placeholder="Új név" maxlength="40" autocomplete="off"><button id="add">Hozzáadás</button></details>
 <div id="list"></div>
 <script>
 const $=i=>document.getElementById(i),el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
 const post=async(p,b)=>{const r=await fetch(p,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}),j=await r.json();if(!r.ok)throw Error(j.error||r.status);return j};
 const d=(t,o)=>new Date(t*1000).toLocaleString('hu-HU',o),perc=s=>Math.max(1,Math.round(s/60))+' perc';
+const btn=(t,c,f)=>{const b=el('button',c,t);b.onclick=f;return b};
+const run=(p,b)=>post(p,b).then(load,e=>{$('err').textContent=e.message});
+let del='';const confirmDel=(n,all)=>{if(del===n){del='';run('/api/people',{people:all.filter(x=>x!==n)})}else{del=n;$('err').textContent='Kattints még egyszer a(z) '+n+' névre a törléshez.'}};
 async function load(){
   const j=await(await fetch('/api/naplo')).json(),s=j.withings;$('cb').textContent=s.redirect;
-  $('st').textContent=s.connected?'Withings összekötve'+(s.synced?', utolsó frissítés: '+d(s.synced,{dateStyle:'short',timeStyle:'short'}):''):'A Withings még nincs összekötve, csak a TV-n lejátszott edzések látszanak.';
-  $('err').textContent=s.error||'';$('setup').open=!s.connected;
+  $('st').textContent=s.connected?'Withings összekötve'+(s.synced?', utolsó frissítés: '+d(s.synced,{dateStyle:'short',timeStyle:'short'}):''):'A TV-n lejátszott edzések.';
+  $('err').textContent=s.error||'';
+  $('ppl').replaceChildren(...j.people.map(n=>btn(n+' ✕','p',()=>confirmDel(n,j.people))));
+  $('add').onclick=()=>{const n=$('nm').value.trim();if(n)run('/api/people',{people:[...j.people,n]}).then(()=>$('nm').value='')};
   $('list').replaceChildren(...j.entries.map(w=>{const k=el('div','k'),f=el('div','f');
     f.append(el('b','',d(w.start,{month:'long',day:'numeric',weekday:'long',hour:'2-digit',minute:'2-digit'})),el('span','',w.name+' · '+perc(w.watch?w.end-w.start:w.active)));k.append(f);
-    k.append(el('div','m',w.watch?[w.hr&&'átlagpulzus '+w.hr,w.hr_max&&'max. '+w.hr_max,w.kcal&&Math.round(w.kcal)+' kcal'].filter(Boolean).join(' · '):'Órás mérés nem tartozik hozzá'));
+    k.append(el('div','m',w.watch?[w.hr&&'átlagpulzus '+w.hr,w.hr_max&&'max. '+w.hr_max,w.kcal&&Math.round(w.kcal)+' kcal'].filter(Boolean).join(' · '):s.connected?'Órás mérés nem tartozik hozzá':''));
     if(w.videos.length){const u=el('ul');w.videos.forEach(v=>u.append(el('li','',v.title+' ('+perc(v.active)+')')));k.append(u)}
+    if(w.tv.length)[...new Set([...j.people,...w.who])].forEach(n=>{const on=w.who.includes(n),b=btn((on?'✓ ':'+ ')+n,'p'+(on?' on':''),()=>run('/api/naplo/who',{ids:w.tv,who:on?w.who.filter(x=>x!==n):[...w.who,n]}));k.append(b)});
     return k}));
   if(!j.entries.length)$('list').append(el('p','m','Még nincs naplózott edzés.'));
 }
