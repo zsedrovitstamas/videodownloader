@@ -97,3 +97,4 @@ Utána:
 * Új mappa vagy videó a `torna`-ban: magától megjelenik (fél percen belül, az app újranyitásakor), nem kell semmit futtatni.
 * Kódfrissítés: `bash install_tv_server.sh /mnt/nas/torna` (git pull + újraindítás).
 * Napló: `journalctl -u edzes-tv -f`
+* Miniatűrök: a szerver ffmpeg-gel kicsinyített (640 px) képeket készít és tárol a saját lemezén (`/var/lib/edzes-tv/tv_thumbs`), a kép nélküli videókhoz (YouTube/Reels) egy képkockát a 30. másodpercből. Induláskor és új videóknál a háttérben készülnek, a TV 30 napig tárolja őket. A tár bármikor törölhető, újra elkészül.

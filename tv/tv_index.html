@@ -162,6 +162,11 @@ var CAT = null, PROG = {};
 var $ = function (id) { return document.getElementById(id); };
 
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+/* Miniatűr a szerver tárából (kicsinyítve, 30 napig a TV-n); kép nélküli videóhoz képkocka. */
+function thumbUrl(it) {
+  var rel = it.thumb || (it.kind === 'video' ? it.file : null);
+  return rel ? '/t/' + encodeURIComponent(it.src) + '/' + rel.split('/').map(encodeURIComponent).join('/') : '';
+}
 function mediaUrl(src, rel) { return '/m/' + encodeURIComponent(src) + '/' + rel.split('/').map(encodeURIComponent).join('/'); }
 function fmt(t) { t = Math.max(0, Math.floor(t || 0)); var h = Math.floor(t / 3600), m = Math.floor(t % 3600 / 60), s = t % 60;
   return (h ? h + ':' + (m < 10 ? '0' : '') : '') + m + ':' + (s < 10 ? '0' : '') + s; }
@@ -237,14 +242,16 @@ function show(kind, arg, focus) {
   }
   if (!rows.length) sc.insertAdjacentHTML('beforeend', '<div class="empty">Itt még nincs videó.</div>');
   rows.forEach(function (r) { cur.rows.push(renderRow(r)); });
+  for (var i = 0; i < Math.min(3, cur.rows.length); i++) loadImgs(cur.rows[i], 0);
   setFocus(focus || (cur.rows.length ? { zone: 'rows', r: 0, c: 0 } : { zone: 'nav', c: 0 }));
 }
 
 function groupHead(g) {
   var d = document.createElement('div'); d.className = 'head';
-  d.innerHTML = '<div class="cover" style="background-image:url(\'' + (g.thumb ? mediaUrl(g.src, g.thumb) : '') + '\')"></div>' +
+  d.innerHTML = '<div class="cover"></div>' +
     '<div><h1>' + esc(g.title) + '</h1><div class="sub">' + esc(g.sub) + '</div><div class="desc">' + esc(g.desc) + '</div>' +
     (g.facts && g.facts.length ? '<div class="facts">' + esc(g.facts.join('  ·  ')) + '</div>' : '') + '</div>';
+  if (thumbUrl(g)) showImg(d.firstChild, thumbUrl(g));
   return d;
 }
 
@@ -286,7 +293,7 @@ function renderRow(r) {
       (badge ? '<span class="badge">' + esc(badge) + '</span>' : '') +
       (f > 0.01 && !done ? '<div class="pb" style="width:' + (f * 100).toFixed(1) + '%"></div>' : '') +
       '</div><div class="tx"><div class="t">' + esc(it.title) + '</div><div class="s">' + esc(it.sub) + '</div></div>';
-    c.dataset.img = it.thumb ? mediaUrl(it.src, it.thumb) : '';
+    c.dataset.img = thumbUrl(it);
     var idx = row.cards.length;
     c.onclick = function () { setFocus({ zone: 'rows', r: cur.rows.indexOf(row), c: idx }); activate(); };
     c.onmouseenter = mouseFocus(row, idx);
@@ -298,10 +305,15 @@ function renderRow(r) {
 }
 function mouseFocus(row, i) { return function () { var r = cur.rows.indexOf(row); if (r >= 0) setFocus({ zone: 'rows', r: r, c: i }, true); }; }
 
+function showImg(th, url) {
+  var im = new Image();
+  im.onload = function () { th.style.backgroundImage = 'url("' + url + '")'; th.classList.remove('nothumb'); };
+  im.src = url;
+}
 function loadImgs(row, c) {
   for (var i = Math.max(0, c - 2); i < Math.min(row.cards.length, c + 8); i++) {
     var el = row.cards[i];
-    if (el.dataset.img) { el.firstChild.style.backgroundImage = "url('" + el.dataset.img + "')"; el.dataset.img = ''; }
+    if (el.dataset.img) { showImg(el.firstChild, el.dataset.img); el.dataset.img = ''; }
   }
 }
 

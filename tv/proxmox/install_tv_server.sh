@@ -11,7 +11,7 @@ MEDIA=${1:-/mnt/nas/torna}
 PORT=${PORT:-8800}
 [ "$(id -u)" = 0 ] || { echo "Rootként futtasd."; exit 1; }
 
-apt-get update -qq && apt-get install -y -qq python3 git ca-certificates >/dev/null
+apt-get update -qq && apt-get install -y -qq python3 git ca-certificates ffmpeg >/dev/null
 # ha az ág már be lett olvasztva és törölve, a repó alapértelmezett ága
 if ! git ls-remote --exit-code --heads "$REPO" "$BRANCH" >/dev/null 2>&1; then
   BRANCH=$(git ls-remote --symref "$REPO" HEAD | awk '/^ref:/ {sub("refs/heads/", "", $2); print $2}')

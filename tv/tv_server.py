@@ -15,9 +15,12 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import hashlib
 import json
 import mimetypes
 import os
+import shutil
+import subprocess
 import socket
 import sys
 import threading
@@ -64,6 +67,7 @@ class Library:
         self.stamp = None
         self.checked = 0.0
         self.data = None
+        self.on_build = None
 
     def _stamp(self):
         st = []
@@ -88,8 +92,11 @@ class Library:
             self.checked = now
             stamp = self._stamp()
             if force or self.data is None or stamp != self.stamp:
+                first = self.data is None
                 self.data = self._build()
                 self.stamp = stamp
+                if not first and self.on_build:
+                    self.on_build()  # új videók miniatűrjei a háttérben
             return self.data
 
     def _build(self) -> bytes:
@@ -123,6 +130,99 @@ class Library:
                 print(f"  HIBA – {entry['title']} ({self.roots[s['id']]}): {entry['error']}")
             out["sources"].append(entry)
         return json.dumps(out, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+class Thumbs:
+    """Kicsinyített miniatűrök a szerver saját lemezén (cache_dir), ffmpeg-gel.
+
+    * képből: WIDTH széles JPEG (a NAS-on lévő eredeti gyakran Full HD, a kártyához ez sok);
+    * kép nélküli videóból: egy képkocka a videó elejéről (YouTube/Reels mappák).
+    A fájlnév a forrás útjából, méretéből és módosítási idejéből jön, így a megváltozott kép új miniatűrt kap.
+    Ha nincs ffmpeg, a képet változatlanul adja ki, videóhoz nincs miniatűr."""
+
+    WIDTH = 640
+    IMG = {".jpg", ".jpeg", ".png", ".webp"}
+
+    def __init__(self, cache_dir: Path):
+        self.dir = cache_dir
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.ffmpeg = shutil.which("ffmpeg")
+        self.sem = threading.Semaphore(2)  # egyszerre legfeljebb 2 ffmpeg, hogy a NAS-t ne terhelje
+        self.failed = set()
+
+    def path_for(self, target: Path) -> Path:
+        target = target.resolve()
+        st = target.stat()
+        key = hashlib.sha1(f"{target}|{st.st_size}|{int(st.st_mtime)}|{self.WIDTH}".encode("utf-8")).hexdigest()
+        return self.dir / key[:2] / f"{key}.jpg"
+
+    def get(self, target: Path) -> Path | None:
+        """A miniatűr útja (szükség esetén elkészíti), vagy None."""
+        if not self.ffmpeg:
+            return target if target.suffix.lower() in self.IMG else None
+        out = self.path_for(target)
+        if out.is_file():
+            return out
+        if out in self.failed:
+            return None
+        with self.sem:
+            if out.is_file():
+                return out
+            out.parent.mkdir(parents=True, exist_ok=True)
+            tmp = out.with_suffix(".tmp.jpg")
+            vf = f"scale='min({self.WIDTH},iw)':-2"
+            if target.suffix.lower() in self.IMG:
+                tries = [["-i", str(target)]]
+            else:  # videó: a 30. másodperc (a bevezető után), rövid videónál az 1.
+                tries = [["-ss", "30", "-i", str(target)], ["-ss", "1", "-i", str(target)]]
+            for inp in tries:
+                try:
+                    subprocess.run([self.ffmpeg, "-v", "error", "-y", *inp, "-frames:v", "1", "-vf", vf,
+                                    "-q:v", "4", str(tmp)], timeout=90, check=True,
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    if tmp.is_file() and tmp.stat().st_size > 0:
+                        os.replace(tmp, out)
+                        return out
+                except (subprocess.SubprocessError, OSError):
+                    pass
+            self.failed.add(out)
+            return None
+
+    def warm(self, lib: "Library"):
+        """A háttérben elkészíti az összes hiányzó miniatűrt, hogy az első görgetés is gyors legyen."""
+        if not self.ffmpeg:
+            return
+        if getattr(self, "_warming", False):
+            return
+        self._warming = True
+
+        def run():
+            try:
+                self._run_warm(lib)
+            finally:
+                self._warming = False
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _run_warm(self, lib: "Library"):
+        try:
+            cat = json.loads(lib.catalog())
+        except Exception:
+            return
+        n = 0
+        for it in cat["items"].values():
+            rel = it.get("thumb") or (it.get("file") if it.get("kind") == "video" else None)
+            root = lib.roots.get(it.get("src"))
+            if not rel or root is None:
+                continue
+            try:
+                t = root / rel
+                if not self.path_for(t).is_file() and self.get(t):
+                    n += 1
+            except OSError:
+                pass
+        if n:
+            print(f"  Miniatűrök elkészítve: {n} db")
 
 
 class Progress:
@@ -160,6 +260,7 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     lib: Library
     prog: Progress
+    thumbs: Thumbs
 
     def log_message(self, fmt, *args):  # csendes napló: csak a hibák
         pass
@@ -197,6 +298,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, self.prog.dump())
             if path.startswith("/m/"):
                 return self._media(path)
+            if path.startswith("/t/"):
+                return self._thumb(path)
             self._send(404, b'{"error":"not found"}')
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
@@ -218,6 +321,43 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, b'{"ok":true}')
         except (ValueError, TypeError):
             self._send(400, b'{"error":"bad request"}')
+
+    def _resolve(self, path):
+        parts = path.split("/", 3)
+        if len(parts) < 4:
+            return None
+        root = self.lib.roots.get(unquote(parts[2]))
+        if root is None:
+            return None
+        target = (root / unquote(parts[3])).resolve()
+        try:
+            target.relative_to(root.resolve())
+        except ValueError:
+            return None
+        return target if target.is_file() else None
+
+    def _thumb(self, path):
+        target = self._resolve(path)
+        thumb = self.thumbs.get(target) if target else None
+        if not thumb:
+            return self._send(404, b"{}")
+        etag = '"' + thumb.name[:16] + str(int(thumb.stat().st_mtime)) + '"'
+        if self.headers.get("If-None-Match") == etag:
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "max-age=2592000")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        body = thumb.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", mimetypes.guess_type(thumb.name)[0] or "image/jpeg")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "max-age=2592000")  # 30 nap a TV-n
+        self.send_header("ETag", etag)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
     def _media(self, path):
         _, _, sid, rel = path.split("/", 3) if path.count("/") >= 3 else ("", "", "", "")
@@ -261,7 +401,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(length))
         if partial:
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
-        self.send_header("Cache-Control", "max-age=86400" if ctype.startswith("image/") else "no-cache")
+        self.send_header("Cache-Control", "max-age=2592000" if ctype.startswith("image/") else "no-cache")
         self.end_headers()
         if self.command == "HEAD":
             return
@@ -336,8 +476,18 @@ def main():
 
     Handler.lib = Library(cfg.get("sources"), cfg.get("scan"))
     Handler.prog = Progress(prog_path)
+    cache = Path(cfg.get("thumb_cache", "tv_thumbs"))
+    if not cache.is_absolute():
+        cache = cfg_path.parent / cache
+    Handler.thumbs = Thumbs(cache)
     print("Tárak beolvasása...")
     Handler.lib.catalog()
+    if Handler.thumbs.ffmpeg:
+        print(f"Miniatűrök: {cache} (a hiányzókat a háttérben elkészítem)")
+        Handler.thumbs.warm(Handler.lib)
+        Handler.lib.on_build = lambda: Handler.thumbs.warm(Handler.lib)
+    else:
+        print("Miniatűrök: nincs ffmpeg, az eredeti képeket adom ki (videóhoz nincs miniatűr)")
     srv = Server(("0.0.0.0", port), Handler)
     main_ip, other = lan_ips()
     print("\nKész. A TV böngészőjében ezt a címet nyisd meg:")
