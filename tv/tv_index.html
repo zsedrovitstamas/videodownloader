@@ -411,6 +411,12 @@ function modalKey(k) {
 /* ---------- Lejátszó ---------- */
 var P = null;   // {list, idx, id, it, loop:{a,b,chap}, speeds}
 var SPEEDS = [1, 0.75, 0.5];
+/* Emlékeztető az órás mérésre: edzésenként csak az első videónál (15 perc kihagyás után új edzés, mint a naplóban) */
+var lastPlay = 0, WATCH_GAP = 15 * 60 * 1000;
+function remindWatch() {
+  if (Date.now() - lastPlay > WATCH_GAP) toast('⌚ Indítsd el az órán az edzést', 8000);
+  lastPlay = Date.now();
+}
 var v = $('video');
 
 function askPlay(list, idx) {
@@ -443,6 +449,7 @@ function play(list, idx, start) {
   };
   v.load();
   showOv();
+  remindWatch();
 }
 
 function chapterAt(t) {
@@ -455,6 +462,7 @@ function chapEnd(i) { var ch = P.it.chapters; return i + 1 < ch.length ? ch[i + 
 function tick() {
   if (!P) return;
   var t = v.currentTime, d = v.duration || 0;
+  if (!v.paused) lastPlay = Date.now();
   if (P.loop && P.loop.b != null && t >= P.loop.b - 0.15) { v.currentTime = P.loop.a; t = P.loop.a; }
   $('fill').style.width = d ? (t / d * 100) + '%' : '0';
   $('ptime').textContent = fmt(t) + ' / ' + fmt(d);
