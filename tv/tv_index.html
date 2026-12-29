@@ -435,7 +435,7 @@ function play(list, idx, start) {
 }
 function askWho(r, go) {
   var on = {};
-  r.last.forEach(function (n) { on[n] = true; });
+  (r.last || []).forEach(function (n) { on[n] = true; });
   function text(n) { return (on[n] ? '✓ ' : '+ ') + n; }
   var btns = [{ label: '▶ Indítás', fn: function () {
     var who = r.people.filter(function (n) { return on[n]; });
