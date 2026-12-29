@@ -28,9 +28,10 @@ import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from tv_adapters import ADAPTERS, detect_sources, scan_stamp
+from tv_workouts import Workouts
 
 HERE = Path(__file__).resolve().parent
 PAGE = HERE / "tv_index.html"
@@ -67,6 +68,7 @@ class Library:
         self.stamp = None
         self.checked = 0.0
         self.data = None
+        self.items = {}
         self.on_build = None
 
     def _stamp(self):
@@ -129,6 +131,7 @@ class Library:
                 entry["error"] = f"{type(e).__name__}: {e}"
                 print(f"  HIBA – {entry['title']} ({self.roots[s['id']]}): {entry['error']}")
             out["sources"].append(entry)
+        self.items = out["items"]
         return json.dumps(out, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
@@ -260,6 +263,7 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     lib: Library
     prog: Progress
+    work: Workouts
     thumbs: Thumbs
 
     def log_message(self, fmt, *args):  # csendes napló: csak a hibák
@@ -296,6 +300,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, self.lib.catalog(force=True))
             if path == "/api/progress":
                 return self._send(200, self.prog.dump())
+            if path == "/api/workouts":
+                try:
+                    since = float(parse_qs(urlparse(self.path).query).get("since", ["0"])[0])
+                except ValueError:
+                    return self._send(400, b'{"error":"bad since"}')
+                body = {"now": int(time.time()), "workouts": self.work.finished(since)}
+                return self._send(200, json.dumps(body, ensure_ascii=False).encode("utf-8"))
             if path.startswith("/m/"):
                 return self._media(path)
             if path.startswith("/t/"):
@@ -317,7 +328,9 @@ class Handler(BaseHTTPRequestHandler):
             n = int(self.headers.get("Content-Length") or 0)
             if n > 65536:
                 return self._send(413, b"{}")
-            self.prog.update(json.loads(self.rfile.read(n) or b"{}"))
+            rec = json.loads(self.rfile.read(n) or b"{}")
+            self.prog.update(rec)
+            self._log_workout(rec)
             self._send(200, b'{"ok":true}')
         except (ValueError, TypeError):
             self._send(400, b'{"error":"bad request"}')
@@ -358,6 +371,15 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
+
+    def _log_workout(self, rec):
+        vid = str(rec.get("id", ""))[:500]
+        if not vid or rec.get("reset"):
+            return
+        try:  # a napló hibája ne rontsa el a haladás mentését
+            self.work.tick(vid, self.lib.items.get(vid) or {})
+        except Exception:
+            traceback.print_exc()
 
     def _media(self, path):
         _, _, sid, rel = path.split("/", 3) if path.count("/") >= 3 else ("", "", "", "")
@@ -476,6 +498,7 @@ def main():
 
     Handler.lib = Library(cfg.get("sources"), cfg.get("scan"))
     Handler.prog = Progress(prog_path)
+    Handler.work = Workouts(prog_path.with_name("tv_workouts.json"))
     cache = Path(cfg.get("thumb_cache", "tv_thumbs"))
     if not cache.is_absolute():
         cache = cfg_path.parent / cache

@@ -27,6 +27,10 @@ A gépen billentyűzettel is kipróbálható: nyilak, Enter, Esc, és R/G/Y/B a 
 
 A TV megjegyzi, hol tartasz (a szerveren, `tv_progress.json`): a félbehagyott videók a főoldal **Folytatás** sorában vannak, a kész videókon pipa, a programoknál „Folytatás: N. videó” gomb.
 
+## Edzésnapló
+
+A szerver a lejátszásból magától naplózza az edzéseket (`tv_workouts.json`, a `tv_progress.json` mellett). Legalább 5 perc tényleges lejátszás számít edzésnek; a 15 percnél rövidebb szünettel egymás után nézett videók egy edzésbe kerülnek, a szünet nem számít aktív időnek. A lezárult edzések: `http://<szerver>:8800/api/workouts` (`?since=<unix idő>` = csak az újabbak). Ez lesz a forrása a telefonos (Health Connect → Withings) átadásnak.
+
 ## Források (`tv_config.json`)
 
 ```json
